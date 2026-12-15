@@ -26,6 +26,21 @@ on:
         required: false
         type: boolean
         default: true
+      use_susfs:
+        description: 'Enable SUSFS'
+        required: false
+        type: boolean
+        default: true
+      sync_susfs:
+        description: 'Sync SUSFS patches before build'
+        required: false
+        type: boolean
+        default: true
+      susfs_commit:
+        description: 'Pin susfs4ksu commit (optional)'
+        required: false
+        type: string
+        default: ''
   push:
     branches:
       - main
@@ -62,9 +77,16 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  sync_susfs:
+    if: github.event_name != 'push' && inputs.sync_susfs != false && inputs.use_susfs != false && !inputs.susfs_commit
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sync-susfs.yml
+
   build:
     name: Build komodo (zumapro_defconfig)
-    needs: prepare_ccache
+    needs: [prepare_ccache, sync_susfs]
+    if: always() && !cancelled() && needs.prepare_ccache.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -75,6 +97,8 @@ jobs:
       USE_CCACHE: ${{ inputs.use_ccache != false && 'true' || 'false' }}
       KSU_DEBUG: ${{ inputs.ksu_debug == true && 'true' || 'false' }}
       PUBLISH_RELEASE: ${{ inputs.publish_release != false && 'true' || 'false' }}
+      USE_SUSFS: ${{ inputs.use_susfs != false && 'true' || 'false' }}
+      SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
       - name: Checkout Midori-Sultan-Zumapro
@@ -83,6 +107,12 @@ jobs:
           path: kernel
           submodules: recursive
           fetch-depth: 1
+
+      - name: Pull latest synced patches
+        working-directory: kernel
+        run: |
+          git fetch origin "${{ github.ref_name }}" --depth=1 2>/dev/null || true
+          git reset --hard FETCH_HEAD 2>/dev/null || true
 
       - name: Free Disk Space & Install Dependencies
         run: |
@@ -170,7 +200,6 @@ jobs:
             patch -p1 -d KernelSU < "$RUNNER_TEMP/kp.patch"
           }
           kp xx~1
-          kp xx
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
@@ -185,6 +214,29 @@ jobs:
           else
             patch -p1 < "${{ github.workspace }}/kernel/.github/patches/android14-6.1/scope-min-manual-hooks-v2.3.patch"
           fi
+
+      - name: Setup SUSFS
+        if: env.USE_SUSFS == 'true'
+        working-directory: kernel
+        run: |
+          SUSFS_DIR="${{ github.workspace }}/susfs4ksu"
+          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu"
+          git ls-remote "$SUSFS_REPO" >/dev/null 2>&1 || SUSFS_REPO="https://github.com/midori01/susfs4ksu"
+          if [ -n "${{ env.SUSFS_COMMIT }}" ]; then
+            git clone "$SUSFS_REPO" "$SUSFS_DIR"
+            git -C "$SUSFS_DIR" checkout "${{ env.SUSFS_COMMIT }}"
+          else
+            git clone --depth 1 --branch gki-android14-6.1 "$SUSFS_REPO" "$SUSFS_DIR"
+          fi
+          cp "$SUSFS_DIR"/kernel_patches/fs/* fs/
+          cp "$SUSFS_DIR"/kernel_patches/include/linux/* include/linux/
+          bash "${{ github.workspace }}/kernel/.github/scripts/susfs_deinlined.sh" \
+            "${{ github.workspace }}/kernel/.github/patches/android14-6.1/50_add_susfs_in_gki-android14-6.1.patch" \
+            deinlined.patch
+          patch -p1 < deinlined.patch
+          rm -f deinlined.patch
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/kp-xx.patch" "https://github.com/midori01/KernelSU/commit/xx.patch"
+          patch -p1 -d KernelSU < "$RUNNER_TEMP/kp-xx.patch"
 
       - name: Setup VPNHide Next, fgetpriority, and NoMount
         working-directory: kernel
@@ -216,9 +268,16 @@ jobs:
             ./scripts/config --file out/.config -e KSU_DEBUG
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y; do
+          if [ "${{ env.USE_SUSFS }}" = "false" ]; then
+            ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
+          if [ "${{ env.USE_SUSFS }}" = "true" ]; then
+            grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
+          fi
 
       - name: Build Kernel (Image.lz4)
         working-directory: kernel

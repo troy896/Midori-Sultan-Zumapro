@@ -1,0 +1,77 @@
+name: Sync SUSFS Patches
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '0 6 * * *'
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
+
+      - name: Setup Tools
+        run: |
+          if ! command -v patch >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends patch
+          fi
+
+      - name: Clone SUSFS Repo
+        run: |
+          SUSFS_DIR="/tmp/susfs4ksu"
+          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu"
+          git ls-remote "$SUSFS_REPO" >/dev/null 2>&1 || SUSFS_REPO="https://github.com/midori01/susfs4ksu"
+          git clone --depth 1 --no-single-branch "$SUSFS_REPO" "$SUSFS_DIR"
+
+      - name: Setup Sparse GKI Tree (android14-6.1-lts)
+        run: |
+          TREE_DIR="/tmp/kernel_tree"
+          mkdir -p "$TREE_DIR"
+          cd "$TREE_DIR"
+          git init -q
+          git remote add origin https://android.googlesource.com/kernel/common.git
+          git config core.sparseCheckout true
+          mkdir -p .git/info
+          printf "%s\n" "Makefile" "block/" "fs/" "include/" "kernel/" "mm/" "security/" "drivers/input/" "scripts/" > .git/info/sparse-checkout
+          git config remote.origin.fetch "+refs/heads/android14-6.1-lts:refs/remotes/origin/android14-6.1-lts"
+          git fetch --progress --no-tags --depth=50 origin
+          git checkout -q -b android14-6.1-lts origin/android14-6.1-lts
+
+      - name: Sync & De-inline SUSFS Patches
+        run: |
+          run_sync() {
+            python3 .github/scripts/sync_susfs_patches.py \
+              --tree . \
+              --gki-tree /tmp/kernel_tree \
+              --susfs-repo /tmp/susfs4ksu \
+              --patches-dir .github/patches \
+              --author "github-actions <actions@github.com>"
+          }
+          if ! run_sync; then
+            echo "[!] Retrying with deeper android14-6.1-lts history..."
+            git -C /tmp/kernel_tree fetch --progress --no-tags --shallow-since="2023-10-01" origin
+            run_sync
+          fi
+
+      - name: Commit and Push Changes
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -f .github/patches/android14-6.1/
+          if git diff --staged --quiet; then
+            echo "[+] No substantive SUSFS patch changes detected, skipping commit."
+          else
+            git commit -m "auto: update susfs patches"
+            for i in 1 2 3 4 5; do
+              git pull --rebase origin "${{ github.ref_name }}" 2>/dev/null && git push origin HEAD:"${{ github.ref_name }}" && break || sleep 3
+            done
+          fi

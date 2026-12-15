@@ -11,7 +11,7 @@ Custom Linux `6.1.194` kernel for **Pixel 9 Pro XL (`komodo` / `zumapro`, Tensor
 - **Midori Fixes:** `unicode_bypass_fix_6.1++`, ALSA `snd_pcm_drain`/`wait_for_avail` `wait_time` fix, `tcp_plb.c` `get_random_u32_below(pause)` guard (CVE-2026-43499/64560/98260 & `libbpf.c` already present in `6.1.194`).
 
 ## Features
-- **Root & Hiding:** `MidoriSU-XX` (de-inlined SUSFS, `com.midori.supermanager`), built-in `SUSFS v2.4.0` (`CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y`), `VPNHide Next` (`soranerai/vpnhide_next_backend`), `NoMount`, `fgetpriority`
+- **Root & Hiding:** `MidoriSU-XX` (de-inlined SUSFS, `com.midori.supermanager`), automated `SUSFS` sync + de-inlining (`.github/workflows/sync-susfs.yml`, `.github/scripts/sync_susfs_patches.py`, `.github/scripts/susfs_deinlined.sh`), `VPNHide Next` (`soranerai/vpnhide_next_backend`), `NoMount`, `fgetpriority`
 - **Schedulers & Networking:** `Hardened BORE 5.1.0`, `ADIOS v4` (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`), native `BBRv3` (`CONFIG_DEFAULT_BBR=y` + `FQ`/`CAKE`/`ZSTD`)
 - **Drivers & FS:** `NTSYNC`, `NTFS`/`NTFS3`, `WrapFD`, `v4l2loopback`
 
