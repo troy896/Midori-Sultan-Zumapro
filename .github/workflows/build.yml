@@ -111,7 +111,7 @@ jobs:
 
       - name: Restore Ccache
         if: env.USE_CCACHE == 'true'
-        uses: ./.github/actions/restore-cache-retry
+        uses: ./kernel/.github/actions/restore-cache-retry
         with:
           path: .ccache
           key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ github.sha }}
@@ -201,7 +201,7 @@ jobs:
           git clone --depth=1 -b master https://github.com/maxsteeel/nomount.git NoMount
           ln -sfn ../NoMount/kernel/src fs/nomount
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
-          grep -q "fs/nomount/Kconfig" fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+          grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
 
       - name: Configure & Verify zumapro_defconfig
         working-directory: kernel
