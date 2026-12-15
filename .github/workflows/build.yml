@@ -1,0 +1,288 @@
+name: Build Midori-Sultan-Zumapro
+
+on:
+  workflow_dispatch:
+    inputs:
+      hook_mode:
+        description: 'MidoriSU-XX Hook Mode'
+        required: true
+        type: choice
+        options:
+          - branch link hijacking
+          - manual
+        default: 'branch link hijacking'
+      use_ccache:
+        description: 'Enable ccache'
+        required: false
+        type: boolean
+        default: true
+      ksu_debug:
+        description: 'Enable KSU debug & upload vmlinux'
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: 'Publish GitHub Release'
+        required: false
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+
+jobs:
+  prepare_ccache:
+    name: Prepare ccache binary
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download custom ccache once
+        run: |
+          set -uo pipefail
+          url="https://raw.githubusercontent.com/Bouteillepleine/kernel_patches/refs/heads/main/ccache/ccache-x86-64"
+          ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if curl -LfsS --connect-timeout 30 --max-time 120 -H "User-Agent: Mozilla/5.0" "$url" -o ccache && [ -s ccache ]; then
+              ok=1
+              break
+            fi
+            sleep $(( attempt * 5 + RANDOM % 6 ))
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::warning::custom ccache download failed; build job will use apt ccache"
+            rm -f ccache
+          fi
+
+      - name: Upload ccache artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ccache-binary
+          path: ccache
+          retention-days: 1
+          if-no-files-found: ignore
+
+  build:
+    name: Build komodo (zumapro_defconfig)
+    needs: prepare_ccache
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      CLANG_VERSION: r487747c
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
+      USE_CCACHE: ${{ inputs.use_ccache != false && 'true' || 'false' }}
+      KSU_DEBUG: ${{ inputs.ksu_debug == true && 'true' || 'false' }}
+      PUBLISH_RELEASE: ${{ inputs.publish_release != false && 'true' || 'false' }}
+
+    steps:
+      - name: Checkout Midori-Sultan-Zumapro
+        uses: actions/checkout@v4
+        with:
+          path: kernel
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Free Disk Space & Install Dependencies
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            binutils python-is-python3 libssl-dev libelf-dev libdw-dev bison flex bc aria2 ccache zip lz4
+
+      - name: Get prebuilt ccache
+        if: env.USE_CCACHE == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ccache-binary
+          path: ccache-dl
+        continue-on-error: true
+
+      - name: Install ccache
+        if: env.USE_CCACHE == 'true'
+        run: |
+          if [ -s ccache-dl/ccache ]; then
+            sudo cp -f ccache-dl/ccache /usr/bin/ccache
+            sudo chmod +x /usr/bin/ccache
+          fi
+          rm -rf ccache-dl
+          ccache --version | head -n 1
+
+      - name: Restore Ccache
+        if: env.USE_CCACHE == 'true'
+        uses: ./.github/actions/restore-cache-retry
+        with:
+          path: .ccache
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            ccache-zumapro-${{ env.CLANG_VERSION }}-
+
+      - name: Setup Ccache Wrappers
+        if: env.USE_CCACHE == 'true'
+        run: |
+          CCACHE_PATH="${{ github.workspace }}/.ccache-bin"
+          mkdir -p "$CCACHE_PATH"
+          ln -sf "$(which ccache)" "$CCACHE_PATH/clang"
+          ln -sf "$(which ccache)" "$CCACHE_PATH/clang++"
+          echo "$CCACHE_PATH" >> "$GITHUB_PATH"
+          ccache -M 8G \
+            -o hash_dir=false \
+            -o compiler_check=content \
+            -o "sloppiness=file_macro,time_macros,include_file_mtime,include_file_ctime,pch_defines,modules" \
+            -o compression=true \
+            -o compression_level=1 \
+            -o "cache_dir=${{ env.CCACHE_DIR }}" \
+            -o "base_dir=${{ github.workspace }}" \
+            -o file_clone=false \
+            -o hard_link=false \
+            -z
+
+      - name: Download Toolchains (Clang r487747c & build-tools)
+        run: |
+          mkdir -p toolchains
+          MIRROR="https://github.com/troy896/gki_ksu_workflow/releases/download/source-6.1"
+          retry() { for i in $(seq 1 15); do "$@" && return 0; sleep 15; done; return 1; }
+          retry aria2c -s16 -x16 -k1M "$MIRROR/clang-${{ env.CLANG_VERSION }}.tar.gz" -o toolchains/clang.tar.gz &
+          retry aria2c -s16 -x16 -k1M "$MIRROR/build-tools.tar.gz" -o toolchains/build-tools.tar.gz &
+          wait
+          mkdir -p toolchains/clang toolchains/build-tools
+          tar -xzf toolchains/clang.tar.gz -C toolchains/clang &
+          tar -xzf toolchains/build-tools.tar.gz -C toolchains/build-tools &
+          wait
+          rm -f toolchains/*.tar.gz
+          echo "${{ github.workspace }}/toolchains/clang/bin" >> "$GITHUB_PATH"
+          echo "${{ github.workspace }}/toolchains/build-tools/linux-x86/bin" >> "$GITHUB_PATH"
+
+      - name: Setup MidoriSU-XX
+        working-directory: kernel
+        run: |
+          COMMIT_COUNT=$(curl -s \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/midori01/KernelSU/commits?per_page=1" \
+            -I 2>&1 | grep "link:" | grep -oP '&page=\K\d+(?=>; rel="last")' || true)
+          KSU_VERSION=$((30999 + ${COMMIT_COUNT:-0}))
+          export KSU_VERSION
+          git clone --branch rebase "https://github.com/RexxSU/KernelSU.git" KernelSU
+          bash "${{ github.workspace }}/kernel/.github/scripts/setup_ksu.sh"
+          kp() {
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/kp.patch" "https://github.com/midori01/KernelSU/commit/$1.patch"
+            patch -p1 -d KernelSU < "$RUNNER_TEMP/kp.patch"
+          }
+          kp xx~1
+          kp xx
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          if [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
+            for name in kernelsu-xx-bl-execve-fallback kernelsu-xx-mirror-skip-foreign; do
+              FIX="${{ github.workspace }}/kernel/.github/patches/$name.patch"
+              if patch -p1 -d KernelSU --forward --dry-run < "$FIX" > /dev/null 2>&1; then
+                patch -p1 -d KernelSU --forward < "$FIX"
+              fi
+            done
+          else
+            patch -p1 < "${{ github.workspace }}/kernel/.github/patches/android14-6.1/scope-min-manual-hooks-v2.3.patch"
+          fi
+
+      - name: Setup VPNHide Next, fgetpriority, and NoMount
+        working-directory: kernel
+        run: |
+          git clone --depth=1 https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
+          bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
+
+          git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+          ln -sfn ../fgetpriority/kernel drivers/fgetpriority
+          sed -i '/^obj-\$(CONFIG_KSU)/i obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' drivers/Makefile
+          grep -q "fgetpriority" drivers/Makefile || echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
+          grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+
+          git clone --depth=1 -b master https://github.com/maxsteeel/nomount.git NoMount
+          ln -sfn ../NoMount/kernel/src fs/nomount
+          grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+          grep -q "fs/nomount/Kconfig" fs/Kconfig || sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+
+      - name: Configure & Verify zumapro_defconfig
+        working-directory: kernel
+        run: |
+          sed -i 's/ -dirty//g' scripts/setlocalversion || true
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 zumapro_defconfig
+          if [ "${{ env.HOOK_MODE }}" = "manual" ]; then
+            ./scripts/config --file out/.config -d KSU_HACK_ARM64_BRANCH_LINK -d KSU_KPROBES_KSUD
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          if [ "${{ env.KSU_DEBUG }}" = "true" ]; then
+            ./scripts/config --file out/.config -e KSU_DEBUG
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y; do
+            grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
+          done
+
+      - name: Build Kernel (Image.lz4)
+        working-directory: kernel
+        run: |
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.lz4
+          ls -lh out/arch/arm64/boot/Image.lz4
+
+      - name: Package AnyKernel3 Zip
+        run: |
+          IMAGE="kernel/out/arch/arm64/boot/Image.lz4"
+          [ -f "$IMAGE" ] || { echo "Image.lz4 missing!"; exit 1; }
+          ZIP_NAME="Midori-Sultan-Zumapro-komodo-$(date +%Y%m%d)-$(git -C kernel rev-parse --short HEAD).zip"
+          git clone --depth=1 --branch android14-6.1 https://github.com/midori01/AnyKernel3.git anykernel
+          cp "$IMAGE" anykernel/
+          cat > anykernel/anykernel.sh << 'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=Midori-Sultan-Zumapro for Pixel 9 Pro XL (komodo)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=komodo
+          device.name2=caiman
+          device.name3=tokay
+          device.name4=zumapro
+          supported.versions=17
+          '; }
+
+          BLOCK=/dev/block/by-name/boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+          cd anykernel && rm -rf .git && zip -r9 "../$ZIP_NAME" .
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+      - name: Save Ccache
+        if: env.USE_CCACHE == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .ccache
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ github.sha }}
+
+      - name: Upload Kernel Zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: Midori-Sultan-Zumapro-AnyKernel3
+          path: ${{ env.ZIP_NAME }}
+
+      - name: Publish Release
+        if: env.PUBLISH_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Midori-Sultan-Zumapro #${{ github.run_number }} (${{ github.sha }})
+          files: ${{ env.ZIP_NAME }}
+          body: |
+            - Base: `Trijal08/anaconda_kernel_google_tensynos` (Linux `6.1.194`) + `Ante0` Stock A17 `CP4A` fixes
+            - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
+            - Features: `MidoriSU-XX` (${{ env.HOOK_MODE }}), `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS`, `WrapFD`, `v4l2loopback`
