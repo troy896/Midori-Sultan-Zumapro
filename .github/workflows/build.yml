@@ -78,7 +78,7 @@ jobs:
           if-no-files-found: ignore
 
   sync_susfs:
-    if: github.event_name != 'push' && inputs.sync_susfs != false && inputs.use_susfs != false && !inputs.susfs_commit
+    if: github.event_name == 'workflow_dispatch' && inputs.sync_susfs && inputs.use_susfs && !inputs.susfs_commit
     permissions:
       contents: write
     uses: ./.github/workflows/sync-susfs.yml
@@ -91,13 +91,13 @@ jobs:
     permissions:
       contents: write
     env:
-      CLANG_VERSION: r487747c
+      CLANG_VERSION: r536225
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
-      USE_CCACHE: ${{ inputs.use_ccache != false && 'true' || 'false' }}
-      KSU_DEBUG: ${{ inputs.ksu_debug == true && 'true' || 'false' }}
-      PUBLISH_RELEASE: ${{ inputs.publish_release != false && 'true' || 'false' }}
-      USE_SUSFS: ${{ inputs.use_susfs != false && 'true' || 'false' }}
+      USE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.use_ccache }}
+      KSU_DEBUG: ${{ github.event_name == 'workflow_dispatch' && inputs.ksu_debug }}
+      PUBLISH_RELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+      USE_SUSFS: ${{ github.event_name != 'workflow_dispatch' || inputs.use_susfs }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
@@ -168,10 +168,10 @@ jobs:
             -o hard_link=false \
             -z
 
-      - name: Download Toolchains (Clang r487747c & build-tools)
+      - name: Download Toolchains (Clang r536225 & build-tools)
         run: |
           mkdir -p toolchains
-          MIRROR="https://github.com/troy896/gki_ksu_workflow/releases/download/source-6.1"
+          MIRROR="https://github.com/troy896/gki_ksu_workflow/releases/download/source-6.12"
           retry() { for i in $(seq 1 15); do "$@" && return 0; sleep 15; done; return 1; }
           retry aria2c -s16 -x16 -k1M "$MIRROR/clang-${{ env.CLANG_VERSION }}.tar.gz" -o toolchains/clang.tar.gz &
           retry aria2c -s16 -x16 -k1M "$MIRROR/build-tools.tar.gz" -o toolchains/build-tools.tar.gz &
@@ -272,7 +272,7 @@ jobs:
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y; do
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS_FS=y CONFIG_NTFS3_FS=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
@@ -290,7 +290,7 @@ jobs:
           IMAGE="kernel/out/arch/arm64/boot/Image.lz4"
           [ -f "$IMAGE" ] || { echo "Image.lz4 missing!"; exit 1; }
           ZIP_NAME="Midori-Sultan-Zumapro-komodo-$(date +%Y%m%d)-$(git -C kernel rev-parse --short HEAD).zip"
-          git clone --depth=1 --branch android14-6.1 https://github.com/midori01/AnyKernel3.git anykernel
+          git clone --depth=1 --branch gki https://github.com/midori01/AnyKernel3.git anykernel
           cp "$IMAGE" anykernel/
           cat > anykernel/anykernel.sh << 'EOF'
           ### AnyKernel3 Ramdisk Mod Script
@@ -305,18 +305,24 @@ jobs:
           device.name2=caiman
           device.name3=tokay
           device.name4=zumapro
-          supported.versions=17
+          supported.versions=
           '; }
 
-          BLOCK=/dev/block/by-name/boot;
-          IS_SLOT_DEVICE=1;
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
           RAMDISK_COMPRESSION=auto;
           PATCH_VBMETA_FLAG=auto;
+          NO_MAGISK_CHECK=1;
 
           . tools/ak3-core.sh;
 
           split_boot;
-          flash_boot;
+          if [ -f "split_img/ramdisk.cpio" ]; then
+            unpack_ramdisk;
+            write_boot;
+          else
+            flash_boot;
+          fi
           EOF
           cd anykernel && rm -rf .git && zip -r9 "../$ZIP_NAME" .
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"

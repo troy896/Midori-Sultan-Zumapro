@@ -16,4 +16,4 @@ Custom Linux `6.1.194` kernel for **Pixel 9 Pro XL (`komodo` / `zumapro`, Tensor
 - **Drivers & FS:** `NTSYNC`, `NTFS`/`NTFS3`, `WrapFD`, `v4l2loopback`
 
 ## Build
-Triggered via GitHub Actions (`.github/workflows/build.yml`) using Clang `r487747c`, producing an AnyKernel3 `Image.lz4` flashable zip for `komodo`/`zumapro`.
+Triggered via GitHub Actions (`.github/workflows/build.yml`) using Clang `r536225`, producing an AnyKernel3 `Image.lz4` flashable zip for `komodo`/`zumapro`.
