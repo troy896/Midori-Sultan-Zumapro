@@ -279,19 +279,23 @@ jobs:
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
           fi
 
-      - name: Build Kernel (Image.lz4)
+      - name: Build Kernel (Image.lz4 & dtbs)
         working-directory: kernel
         run: |
-          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.lz4
-          ls -lh out/arch/arm64/boot/Image.lz4
+          make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.lz4 dtbs
+          ls -lh out/arch/arm64/boot/Image.lz4 out/google-devices/zumapro/dts/*.dtb
 
       - name: Package AnyKernel3 Zip
         run: |
           IMAGE="kernel/out/arch/arm64/boot/Image.lz4"
+          DTB_DIR="kernel/out/google-devices/zumapro/dts"
           [ -f "$IMAGE" ] || { echo "Image.lz4 missing!"; exit 1; }
+          ls "$DTB_DIR"/*.dtb >/dev/null 2>&1 || { echo "DTB files missing!"; exit 1; }
           ZIP_NAME="Midori-Sultan-Zumapro-komodo-$(date +%Y%m%d)-$(git -C kernel rev-parse --short HEAD).zip"
           git clone --depth=1 --branch gki https://github.com/midori01/AnyKernel3.git anykernel
           cp "$IMAGE" anykernel/
+          cat "$DTB_DIR"/*.dtb > anykernel/dtb
+          [ -s anykernel/dtb ] || { echo "Concatenated dtb is empty!"; exit 1; }
           cat > anykernel/anykernel.sh << 'EOF'
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
@@ -323,6 +327,13 @@ jobs:
           else
             flash_boot;
           fi
+
+          # vendor_kernel_boot installation (for dtb)
+          BLOCK=vendor_kernel_boot;
+          IS_SLOT_DEVICE=auto;
+          reset_ak;
+          split_boot;
+          flash_boot;
           EOF
           cd anykernel && rm -rf .git && zip -r9 "../$ZIP_NAME" .
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
