@@ -109,6 +109,17 @@ case "$VARIANT" in
     echo "[+] Applying 10_enable_susfs_for_ksu.patch (expected rejects fixed below)..."
     patch -p1 --batch --forward -d KernelSU-Next < "$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" || true
 
+    apply_ksu_next_patch() {
+      local label="$1"
+      local pfile="$2"
+      if patch -p1 --batch --dry-run -R -d KernelSU-Next < "$pfile" >/dev/null 2>&1; then
+        echo "[*] Already applied, skipping: $label"
+      else
+        echo "[+] Applying $label"
+        patch -p1 --batch --forward -d KernelSU-Next < "$pfile"
+      fi
+    }
+
     FIX_DIR="$ANTE0_PATCHES/next/susfs_fix_patches/v2.2.0"
     for pf in \
       fix_Kbuild.patch \
@@ -124,13 +135,11 @@ case "$VARIANT" in
       ksu_toolkit.patch \
       overwrite_hook_mode.patch
     do
-      echo "[+] Applying Ante0 fix patch: $pf"
-      patch -p1 --batch --forward -d KernelSU-Next < "$FIX_DIR/$pf"
+      apply_ksu_next_patch "Ante0 fix patch: $pf" "$FIX_DIR/$pf"
     done
 
     for pf in fix_setuid_hook.c.patch fix_app_profile.c.patch; do
-      echo "[+] Applying repo-local rebased patch: $pf"
-      patch -p1 --batch --forward -d KernelSU-Next < "$KERNEL_DIR/.github/patches/ksu-next/$pf"
+      apply_ksu_next_patch "repo-local rebased patch: $pf" "$KERNEL_DIR/.github/patches/ksu-next/$pf"
     done
 
     find KernelSU-Next -type f \( -name '*.rej' -o -name '*.orig' \) -delete
