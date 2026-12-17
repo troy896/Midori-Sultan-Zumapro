@@ -40,6 +40,16 @@ on:
         required: false
         type: boolean
         default: true
+      use_fgetpriority:
+        description: 'Enable fgetpriority'
+        required: false
+        type: boolean
+        default: true
+      use_khush:
+        description: 'Enable KHush (In-Tree Binder/VFS Hider)'
+        required: false
+        type: boolean
+        default: false
       sync_susfs:
         description: 'Sync SUSFS patches before build'
         required: false
@@ -80,6 +90,14 @@ on:
         required: false
         type: boolean
         default: true
+      use_fgetpriority:
+        required: false
+        type: boolean
+        default: true
+      use_khush:
+        required: false
+        type: boolean
+        default: false
       susfs_commit:
         required: false
         type: string
@@ -167,6 +185,8 @@ jobs:
       USE_CCACHE: ${{ github.event_name == 'push' || inputs.use_ccache }}
       KSU_DEBUG: ${{ github.event_name != 'push' && inputs.ksu_debug }}
       USE_SUSFS: ${{ github.event_name == 'push' || inputs.use_susfs }}
+      USE_FGETPRIORITY: ${{ github.event_name == 'push' || inputs.use_fgetpriority }}
+      USE_KHUSH: ${{ github.event_name != 'push' && inputs.use_khush }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
@@ -213,9 +233,9 @@ jobs:
         uses: ./kernel/.github/actions/restore-cache-retry
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ env.USE_KHUSH == 'true' && 'khush' || 'nokhush' }}-${{ github.sha }}
           restore-keys: |
-            ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-
+            ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ env.USE_KHUSH == 'true' && 'khush' || 'nokhush' }}-
 
       - name: Setup Ccache Wrappers
         if: env.USE_CCACHE == 'true'
@@ -266,16 +286,26 @@ jobs:
           git clone --depth=1 https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
           bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
 
-          git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
-          ln -sfn ../fgetpriority/kernel drivers/fgetpriority
-          sed -i '/^obj-\$(CONFIG_KSU)/i obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' drivers/Makefile
-          grep -q "fgetpriority" drivers/Makefile || echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
-          grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+          if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
+            git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+            ln -sfn ../fgetpriority/kernel drivers/fgetpriority
+            sed -i '/^obj-\$(CONFIG_KSU)/i obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' drivers/Makefile
+            grep -q "fgetpriority" drivers/Makefile || echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
+            grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
+          fi
 
           git clone --depth=1 -b master https://github.com/maxsteeel/nomount.git NoMount
           ln -sfn ../NoMount/kernel/src fs/nomount
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
+
+      - name: Setup KHush (In-Tree)
+        if: env.USE_KHUSH == 'true'
+        working-directory: kernel
+        run: |
+          rm -rf ../khush
+          git clone --depth=1 https://github.com/RabehX/KHush.git ../khush
+          python3 .github/scripts/setup_khush.py --kernel-dir . --khush-dir ../khush
 
       - name: Configure & Verify zumapro_defconfig
         working-directory: kernel
@@ -294,9 +324,23 @@ jobs:
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_FGETPRIORITY=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
+          if [ "${{ env.USE_FGETPRIORITY }}" = "false" ]; then
+            ./scripts/config --file out/.config -d FGETPRIORITY
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          if [ "${{ env.USE_KHUSH }}" = "true" ]; then
+            ./scripts/config --file out/.config -e KHUSH
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
+          if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
+            grep -q "^CONFIG_FGETPRIORITY=y$" out/.config || { echo "::error::Missing CONFIG_FGETPRIORITY=y in out/.config"; exit 1; }
+          fi
+          if [ "${{ env.USE_KHUSH }}" = "true" ]; then
+            grep -q "^CONFIG_KHUSH=y$" out/.config || { echo "::error::Missing CONFIG_KHUSH=y in out/.config"; exit 1; }
+          fi
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
           fi
@@ -314,14 +358,14 @@ jobs:
           ls -lh out/arch/arm64/boot/Image.lz4 out/google-devices/zumapro/dts/*.dtb
 
       - name: Package AnyKernel3 Zip (Ante0 sultan-17-zumapro)
-        run: bash kernel/.github/scripts/package_anykernel.sh "${{ matrix.variant }}"
+        run: bash kernel/.github/scripts/package_anykernel.sh "${{ matrix.variant }}" "${{ env.USE_KHUSH == 'true' && '-KHUSH' || '' }}"
 
       - name: Save Ccache
         if: env.USE_CCACHE == 'true'
         uses: actions/cache/save@v6
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ env.USE_KHUSH == 'true' && 'khush' || 'nokhush' }}-${{ github.sha }}
 
       - name: Upload Kernel Zip
         uses: actions/upload-artifact@v7
