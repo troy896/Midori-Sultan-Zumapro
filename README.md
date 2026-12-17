@@ -1,4 +1,4 @@
-# Midori-Sultan-Zumapro
+# Midori-Cashiris-Zumapro
 
 Custom Linux `6.1.194` kernel for **Pixel 9 Pro XL (`komodo` / `zumapro`, Tensor G4)** targeting Stock Android 17 `CP4A` (`ro.boot.veritymode=enforcing` via `CONFIG_INTEGRATE_MODULES=y`).
 

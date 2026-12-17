@@ -1,4 +1,4 @@
-name: Build Midori-Sultan-Zumapro
+name: Build Midori-Cashiris-Zumapro
 
 on:
   workflow_dispatch:
@@ -180,7 +180,7 @@ jobs:
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
-      - name: Checkout Midori-Sultan-Zumapro
+      - name: Checkout Midori-Cashiris-Zumapro
         uses: actions/checkout@v7
         with:
           path: kernel
@@ -345,7 +345,7 @@ jobs:
       - name: Upload Kernel Zip
         uses: actions/upload-artifact@v7
         with:
-          name: Midori-Sultan-Zumapro-${{ matrix.variant }}
+          name: Midori-Cashiris-Zumapro-${{ matrix.variant }}
           path: ${{ env.ZIP_NAME }}
 
   publish_release:
@@ -359,7 +359,7 @@ jobs:
       - name: Download Built Zips
         uses: actions/download-artifact@v8
         with:
-          pattern: Midori-Sultan-Zumapro-*
+          pattern: Midori-Cashiris-Zumapro-*
           path: dist
           merge-multiple: true
 
@@ -367,7 +367,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Midori-Sultan-Zumapro #${{ github.run_number }} (${{ github.sha }})
+          name: Midori-Cashiris-Zumapro #${{ github.run_number }} (${{ github.sha }})
           files: dist/*.zip
           body: |
             - Base: `Trijal08/anaconda_kernel_google_tensynos` (Linux `6.1.194`) + `Ante0` Stock A17 `CP4A` fixes

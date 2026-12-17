@@ -12,7 +12,7 @@ DTB_DIR="${KERNEL_DIR}/out/google-devices/zumapro/dts"
 ls "$DTB_DIR"/*.dtb >/dev/null 2>&1 || { echo "::error::DTB files missing in $DTB_DIR!"; exit 1; }
 
 SHORT_SHA="$(git -C "$KERNEL_DIR" rev-parse --short HEAD)"
-ZIP_NAME="Midori-Sultan-Zumapro-komodo-${VARIANT}-$(date +%Y%m%d)-${SHORT_SHA}.zip"
+ZIP_NAME="Midori-Cashiris-Zumapro-komodo-${VARIANT}-$(date +%Y%m%d)-${SHORT_SHA}.zip"
 
 rm -rf anykernel
 git clone --depth=1 --branch sultan-17-zumapro https://github.com/Ante0/AnyKernel3.git anykernel
@@ -22,7 +22,7 @@ cat "$DTB_DIR"/*.dtb > anykernel/dtb
 [ -s anykernel/dtb ] || { echo "::error::Concatenated dtb is empty!"; exit 1; }
 
 # Customize kernel.string while preserving Ante0's AnyKernel3 script and Issue #39 Image.lz4 failsafe
-sed -i "s|^kernel\.string=.*|kernel.string=Midori-Sultan-Zumapro (${VARIANT}) for Pixel 9 series|" anykernel/anykernel.sh
+sed -i "s|^kernel\.string=.*|kernel.string=Midori-Cashiris-Zumapro (${VARIANT}) for Pixel 9 series|" anykernel/anykernel.sh
 
 (
   cd anykernel

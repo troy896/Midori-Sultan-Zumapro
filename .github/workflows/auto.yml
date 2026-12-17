@@ -72,7 +72,7 @@ jobs:
       - name: Download Built Zips
         uses: actions/download-artifact@v8
         with:
-          pattern: Midori-Sultan-Zumapro-*
+          pattern: Midori-Cashiris-Zumapro-*
           path: dist
           merge-multiple: true
 
