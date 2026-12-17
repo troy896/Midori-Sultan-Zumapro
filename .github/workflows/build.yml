@@ -3,6 +3,15 @@ name: Build Midori-Sultan-Zumapro
 on:
   workflow_dispatch:
     inputs:
+      ksu_variant:
+        description: 'KernelSU Variant'
+        required: true
+        type: choice
+        options:
+          - all
+          - MidoriSU-XX
+          - KernelSU-Next
+        default: 'all'
       hook_mode:
         description: 'MidoriSU-XX Hook Mode'
         required: true
@@ -38,6 +47,40 @@ on:
         default: true
       susfs_commit:
         description: 'Pin susfs4ksu commit (optional)'
+        required: false
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      ksu_variant:
+        required: false
+        type: string
+        default: 'all'
+      variants_json:
+        required: false
+        type: string
+        default: ''
+      hook_mode:
+        required: false
+        type: string
+        default: 'branch link hijacking'
+      use_ccache:
+        required: false
+        type: boolean
+        default: true
+      ksu_debug:
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        required: false
+        type: boolean
+        default: false
+      use_susfs:
+        required: false
+        type: boolean
+        default: true
+      susfs_commit:
         required: false
         type: string
         default: ''
@@ -77,6 +120,28 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  resolve_matrix:
+    name: Resolve build matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      variants: ${{ steps.resolve.outputs.variants }}
+    steps:
+      - name: Select KSU variants
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_call" ] && [ -n '${{ inputs.variants_json }}' ]; then
+            variants='${{ inputs.variants_json }}'
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            variants='["MidoriSU-XX","KernelSU-Next"]'
+          else
+            case "${{ inputs.ksu_variant || 'all' }}" in
+              MidoriSU-XX)   variants='["MidoriSU-XX"]' ;;
+              KernelSU-Next) variants='["KernelSU-Next"]' ;;
+              all|*)         variants='["MidoriSU-XX","KernelSU-Next"]' ;;
+            esac
+          fi
+          echo "variants=$variants" >> "$GITHUB_OUTPUT"
+
   sync_susfs:
     if: github.event_name == 'workflow_dispatch' && inputs.sync_susfs && inputs.use_susfs && !inputs.susfs_commit
     permissions:
@@ -84,20 +149,24 @@ jobs:
     uses: ./.github/workflows/sync-susfs.yml
 
   build:
-    name: Build komodo (zumapro_defconfig)
-    needs: [prepare_ccache, sync_susfs]
-    if: always() && !cancelled() && needs.prepare_ccache.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped')
+    name: Build komodo (${{ matrix.variant }})
+    needs: [prepare_ccache, sync_susfs, resolve_matrix]
+    if: always() && !cancelled() && needs.prepare_ccache.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.resolve_matrix.result == 'success' && needs.resolve_matrix.outputs.variants != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.resolve_matrix.outputs.variants) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       CLANG_VERSION: r536225
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      KSU_VARIANT: ${{ matrix.variant }}
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
-      USE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.use_ccache }}
-      KSU_DEBUG: ${{ github.event_name == 'workflow_dispatch' && inputs.ksu_debug }}
-      PUBLISH_RELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
-      USE_SUSFS: ${{ github.event_name != 'workflow_dispatch' || inputs.use_susfs }}
+      USE_CCACHE: ${{ github.event_name == 'push' || inputs.use_ccache }}
+      KSU_DEBUG: ${{ github.event_name != 'push' && inputs.ksu_debug }}
+      USE_SUSFS: ${{ github.event_name == 'push' || inputs.use_susfs }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
@@ -144,9 +213,9 @@ jobs:
         uses: ./kernel/.github/actions/restore-cache-retry
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
           restore-keys: |
-            ccache-zumapro-${{ env.CLANG_VERSION }}-
+            ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-
 
       - name: Setup Ccache Wrappers
         if: env.USE_CCACHE == 'true'
@@ -184,59 +253,12 @@ jobs:
           echo "${{ github.workspace }}/toolchains/clang/bin" >> "$GITHUB_PATH"
           echo "${{ github.workspace }}/toolchains/build-tools/linux-x86/bin" >> "$GITHUB_PATH"
 
-      - name: Setup MidoriSU-XX
+      - name: Setup KSU Variant, SUSFS & otg_host_shim
         working-directory: kernel
-        run: |
-          COMMIT_COUNT=$(curl -s \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/midori01/KernelSU/commits?per_page=1" \
-            -I 2>&1 | grep "link:" | grep -oP '&page=\K\d+(?=>; rel="last")' || true)
-          KSU_VERSION=$((30999 + ${COMMIT_COUNT:-0}))
-          export KSU_VERSION
-          git clone --branch rebase "https://github.com/RexxSU/KernelSU.git" KernelSU
-          bash "${{ github.workspace }}/kernel/.github/scripts/setup_ksu.sh"
-          kp() {
-            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/kp.patch" "https://github.com/midori01/KernelSU/commit/$1.patch"
-            patch -p1 -d KernelSU < "$RUNNER_TEMP/kp.patch"
-          }
-          kp xx~1
-          ln -sfn ../KernelSU/kernel drivers/kernelsu
-          grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-          grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
-          if [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
-            for name in kernelsu-xx-bl-execve-fallback kernelsu-xx-mirror-skip-foreign; do
-              FIX="${{ github.workspace }}/kernel/.github/patches/$name.patch"
-              if patch -p1 -d KernelSU --forward --dry-run < "$FIX" > /dev/null 2>&1; then
-                patch -p1 -d KernelSU --forward < "$FIX"
-              fi
-            done
-          else
-            patch -p1 < "${{ github.workspace }}/kernel/.github/patches/android14-6.1/scope-min-manual-hooks-v2.3.patch"
-          fi
-
-      - name: Setup SUSFS
-        if: env.USE_SUSFS == 'true'
-        working-directory: kernel
-        run: |
-          SUSFS_DIR="${{ github.workspace }}/susfs4ksu"
-          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu"
-          git ls-remote "$SUSFS_REPO" >/dev/null 2>&1 || SUSFS_REPO="https://github.com/midori01/susfs4ksu"
-          if [ -n "${{ env.SUSFS_COMMIT }}" ]; then
-            git clone "$SUSFS_REPO" "$SUSFS_DIR"
-            git -C "$SUSFS_DIR" checkout "${{ env.SUSFS_COMMIT }}"
-          else
-            git clone --depth 1 --branch gki-android14-6.1 "$SUSFS_REPO" "$SUSFS_DIR"
-          fi
-          cp "$SUSFS_DIR"/kernel_patches/fs/* fs/
-          cp "$SUSFS_DIR"/kernel_patches/include/linux/* include/linux/
-          bash "${{ github.workspace }}/kernel/.github/scripts/susfs_deinlined.sh" \
-            "${{ github.workspace }}/kernel/.github/patches/android14-6.1/50_add_susfs_in_gki-android14-6.1.patch" \
-            deinlined.patch
-          patch -p1 < deinlined.patch
-          rm -f deinlined.patch
-          curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/kp-xx.patch" "https://github.com/midori01/KernelSU/commit/xx.patch"
-          patch -p1 -d KernelSU < "$RUNNER_TEMP/kp-xx.patch"
+        env:
+          VARIANT: ${{ matrix.variant }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/setup_ksu_variant.sh
 
       - name: Setup VPNHide Next, fgetpriority, and NoMount
         working-directory: kernel
@@ -260,7 +282,7 @@ jobs:
         run: |
           sed -i 's/ -dirty//g' scripts/setlocalversion || true
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 zumapro_defconfig
-          if [ "${{ env.HOOK_MODE }}" = "manual" ]; then
+          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.HOOK_MODE }}" = "manual" ]; then
             ./scripts/config --file out/.config -d KSU_HACK_ARM64_BRANCH_LINK -d KSU_KPROBES_KSUD
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
@@ -268,7 +290,7 @@ jobs:
             ./scripts/config --file out/.config -e KSU_DEBUG
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          if [ "${{ env.USE_SUSFS }}" = "false" ]; then
+          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.USE_SUSFS }}" = "false" ]; then
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
@@ -278,6 +300,12 @@ jobs:
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
           fi
+          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
+            grep -q "^CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y$" out/.config || { echo "::error::Missing CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y"; exit 1; }
+          fi
+          if [ "${{ matrix.variant }}" = "KernelSU-Next" ]; then
+            ! grep -q "^CONFIG_KPROBES=y$" out/.config || { echo "::error::CONFIG_KPROBES=y must remain disabled for Sultan otg_host_shim"; exit 1; }
+          fi
 
       - name: Build Kernel (Image.lz4 & dtbs)
         working-directory: kernel
@@ -285,80 +313,46 @@ jobs:
           make -j$(nproc) O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 Image.lz4 dtbs
           ls -lh out/arch/arm64/boot/Image.lz4 out/google-devices/zumapro/dts/*.dtb
 
-      - name: Package AnyKernel3 Zip
-        run: |
-          IMAGE="kernel/out/arch/arm64/boot/Image.lz4"
-          DTB_DIR="kernel/out/google-devices/zumapro/dts"
-          [ -f "$IMAGE" ] || { echo "Image.lz4 missing!"; exit 1; }
-          ls "$DTB_DIR"/*.dtb >/dev/null 2>&1 || { echo "DTB files missing!"; exit 1; }
-          ZIP_NAME="Midori-Sultan-Zumapro-komodo-$(date +%Y%m%d)-$(git -C kernel rev-parse --short HEAD).zip"
-          git clone --depth=1 --branch gki https://github.com/midori01/AnyKernel3.git anykernel
-          cp "$IMAGE" anykernel/
-          cat "$DTB_DIR"/*.dtb > anykernel/dtb
-          [ -s anykernel/dtb ] || { echo "Concatenated dtb is empty!"; exit 1; }
-          cat > anykernel/anykernel.sh << 'EOF'
-          ### AnyKernel3 Ramdisk Mod Script
-          properties() { '
-          kernel.string=Midori-Sultan-Zumapro for Pixel 9 Pro XL (komodo)
-          do.devicecheck=1
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=komodo
-          device.name2=caiman
-          device.name3=tokay
-          device.name4=zumapro
-          supported.versions=
-          '; }
-
-          BLOCK=boot;
-          IS_SLOT_DEVICE=auto;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-          NO_MAGISK_CHECK=1;
-
-          . tools/ak3-core.sh;
-
-          split_boot;
-          if [ -f "split_img/ramdisk.cpio" ]; then
-            unpack_ramdisk;
-            write_boot;
-          else
-            flash_boot;
-          fi
-
-          # vendor_kernel_boot installation (for dtb)
-          BLOCK=vendor_kernel_boot;
-          IS_SLOT_DEVICE=auto;
-          reset_ak;
-          split_boot;
-          flash_boot;
-          EOF
-          cd anykernel && rm -rf .git && zip -r9 "../$ZIP_NAME" .
-          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+      - name: Package AnyKernel3 Zip (Ante0 sultan-17-zumapro)
+        run: bash kernel/.github/scripts/package_anykernel.sh "${{ matrix.variant }}"
 
       - name: Save Ccache
         if: env.USE_CCACHE == 'true'
         uses: actions/cache/save@v6
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
 
       - name: Upload Kernel Zip
         uses: actions/upload-artifact@v7
         with:
-          name: Midori-Sultan-Zumapro-AnyKernel3
+          name: Midori-Sultan-Zumapro-${{ matrix.variant }}
           path: ${{ env.ZIP_NAME }}
 
+  publish_release:
+    name: Publish GitHub Release
+    needs: [build]
+    if: always() && !cancelled() && needs.build.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download Built Zips
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Midori-Sultan-Zumapro-*
+          path: dist
+          merge-multiple: true
+
       - name: Publish Release
-        if: env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Midori-Sultan-Zumapro #${{ github.run_number }} (${{ github.sha }})
-          files: ${{ env.ZIP_NAME }}
+          files: dist/*.zip
           body: |
             - Base: `Trijal08/anaconda_kernel_google_tensynos` (Linux `6.1.194`) + `Ante0` Stock A17 `CP4A` fixes
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
-            - Features: `MidoriSU-XX` (${{ env.HOOK_MODE }}), `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS`, `WrapFD`, `v4l2loopback`
+            - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
+            - Variants: `MidoriSU-XX`, `KernelSU-Next`
+            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`

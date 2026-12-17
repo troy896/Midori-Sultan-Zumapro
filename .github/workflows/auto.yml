@@ -1,0 +1,85 @@
+name: Auto Build (Upstream Check)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force build even if no upstream changes'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Target release tag for nightly.json tracking'
+        required: false
+        type: string
+        default: 'Nightly'
+
+jobs:
+  check:
+    name: Check Upstream Changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      variants: ${{ steps.check.outputs.variants }}
+      matrix: ${{ steps.check.outputs.matrix }}
+      susfs_changed: ${{ steps.check.outputs.susfs_changed }}
+      nightly_json: ${{ steps.check.outputs.nightly_json }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      release_notes: ${{ steps.check.outputs.release_notes }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Check Upstream SHAs
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'Nightly' }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: bash .github/scripts/check_upstream.sh
+
+  sync_susfs:
+    needs: [check]
+    if: needs.check.outputs.susfs_changed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sync-susfs.yml
+
+  build:
+    needs: [check, sync_susfs]
+    if: always() && !cancelled() && needs.check.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.check.outputs.variants != '[]'
+    uses: ./.github/workflows/build.yml
+    with:
+      variants_json: ${{ needs.check.outputs.variants }}
+      publish_release: false
+
+  release:
+    name: Publish Nightly Release
+    needs: [check, build]
+    if: always() && !cancelled() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Scripts
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download Built Zips
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Midori-Sultan-Zumapro-*
+          path: dist
+          merge-multiple: true
+
+      - name: Upload Nightly Release & nightly.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          NIGHTLY_JSON: ${{ needs.check.outputs.nightly_json }}
+          RELEASE_NOTES: ${{ needs.check.outputs.release_notes }}
+        run: bash .github/scripts/release_nightly.sh "$RELEASE_TAG" dist "$NIGHTLY_JSON" "$RELEASE_NOTES"
