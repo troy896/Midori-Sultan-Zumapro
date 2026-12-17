@@ -1,17 +1,8 @@
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
-index f2877c4..e32d2e7 100644
+index f2877c4..1967486 100644
 --- a/kernel/hook/setuid_hook.c
 +++ b/kernel/hook/setuid_hook.c
-@@ -11,8 +11,6 @@
- #include <linux/types.h>
- #include <linux/uaccess.h>
- #include <linux/uidgid.h>
--#include <linux/susfs_def.h>
--#include "selinux/selinux.h"
- 
- #include "policy/allowlist.h"
- #include "hook/setuid_hook.h"
-@@ -20,41 +18,137 @@
+@@ -20,41 +20,137 @@
  #include "manager/manager_identity.h"
  #include "infra/seccomp_cache.h"
  #include "supercall/supercall.h"

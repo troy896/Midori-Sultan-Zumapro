@@ -3,7 +3,7 @@ set -euo pipefail
 
 VARIANT="${1:-${VARIANT:-MidoriSU-XX}}"
 KERNEL_DIR="${KERNEL_DIR:-kernel}"
-OUT_DIR="${OUT_DIR:-.}"
+OUT_DIR="$(cd "${OUT_DIR:-.}" && pwd)"
 
 IMAGE="${KERNEL_DIR}/out/arch/arm64/boot/Image.lz4"
 DTB_DIR="${KERNEL_DIR}/out/google-devices/zumapro/dts"
