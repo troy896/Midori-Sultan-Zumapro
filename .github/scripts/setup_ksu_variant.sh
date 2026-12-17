@@ -112,7 +112,10 @@ case "$VARIANT" in
     apply_ksu_next_patch() {
       local label="$1"
       local pfile="$2"
-      if patch -p1 --batch --dry-run -R -d KernelSU-Next < "$pfile" >/dev/null 2>&1; then
+      if patch -p1 --batch --forward --dry-run -d KernelSU-Next < "$pfile" >/dev/null 2>&1; then
+        echo "[+] Applying $label"
+        patch -p1 --batch --forward -d KernelSU-Next < "$pfile"
+      elif git -C KernelSU-Next apply --reverse --check < "$pfile" >/dev/null 2>&1; then
         echo "[*] Already applied, skipping: $label"
       else
         echo "[+] Applying $label"
