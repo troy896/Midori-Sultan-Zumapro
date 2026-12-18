@@ -191,6 +191,8 @@ def main() -> int:
     parser.add_argument("--vpnhide-sha", default="")
     parser.add_argument("--include-fgetpriority", action="store_true")
     parser.add_argument("--fgetpriority-sha", default="")
+    parser.add_argument("--include-tosya", action="store_true")
+    parser.add_argument("--tosya-sha", default="")
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -225,6 +227,17 @@ def main() -> int:
             sha=args.fgetpriority_sha,
             art_pattern=r"^fgetpriority.*\.zip$",
             asset_pattern=r"^fgetpriority.*\.zip$",
+            out_dir=out_dir,
+            token=token,
+        )
+    if args.include_tosya:
+        fetch_module(
+            label="Tosya",
+            repo="Rouyashiki/Tosya",
+            branch="main",
+            sha=args.tosya_sha,
+            art_pattern=r"^Tosya-.*-all-kmi-arm64",
+            asset_pattern=r"^Tosya-.*-all-kmi-arm64\.zip$",
             out_dir=out_dir,
             token=token,
         )

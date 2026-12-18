@@ -47,6 +47,11 @@ on:
         description: 'Enable fgetpriority'
         required: false
         type: boolean
+        default: false
+      use_tosya:
+        description: 'Enable Tosya (built-in HMA companion)'
+        required: false
+        type: boolean
         default: true
       sync_susfs:
         description: 'Sync SUSFS patches before build'
@@ -91,16 +96,15 @@ on:
       use_fgetpriority:
         required: false
         type: boolean
+        default: false
+      use_tosya:
+        required: false
+        type: boolean
         default: true
       susfs_commit:
         required: false
         type: string
         default: ''
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'README.md'
 
 jobs:
   prepare_ccache:
@@ -177,9 +181,10 @@ jobs:
       KSU_VARIANT: ${{ matrix.variant }}
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
       NOMOUNT_BRANCH: ${{ inputs.nomount_branch || 'master' }}
-      KSU_DEBUG: ${{ github.event_name != 'push' && inputs.ksu_debug }}
-      USE_SUSFS: ${{ github.event_name == 'push' || inputs.use_susfs }}
-      USE_FGETPRIORITY: ${{ github.event_name == 'push' || inputs.use_fgetpriority }}
+      KSU_DEBUG: ${{ inputs.ksu_debug }}
+      USE_SUSFS: ${{ inputs.use_susfs }}
+      USE_FGETPRIORITY: ${{ inputs.use_fgetpriority }}
+      USE_TOSYA: ${{ inputs.use_tosya }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
@@ -269,12 +274,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/setup_ksu_variant.sh
 
-      - name: Setup VPNHide Next, fgetpriority, and NoMount
+      - name: Setup VPNHide Next, Tosya/fgetpriority, and NoMount
         working-directory: kernel
         run: |
           git clone --depth=1 -b main https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
           echo "VPNHIDE_SHA=$(git -C /tmp/vpnhide_next rev-parse HEAD)" >> "$GITHUB_ENV"
           bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
+
+          if [ "${{ env.USE_TOSYA }}" = "true" ] && [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
+            echo "::error::USE_TOSYA and USE_FGETPRIORITY cannot both be enabled (conflicting find_user/getpriority hooks)." >&2
+            exit 1
+          fi
+
+          if [ "${{ env.USE_TOSYA }}" = "true" ]; then
+            bash .github/scripts/setup_tosya.sh
+          fi
 
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
             git clone --depth=1 -b master https://github.com/aerath-stuff/fgetpriority.git fgetpriority
@@ -308,13 +322,24 @@ jobs:
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
+          if [ "${{ env.USE_TOSYA }}" = "false" ]; then
+            ./scripts/config --file out/.config -d TOSYA
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
           if [ "${{ env.USE_FGETPRIORITY }}" = "false" ]; then
             ./scripts/config --file out/.config -d FGETPRIORITY
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          else
+            ./scripts/config --file out/.config -e FGETPRIORITY
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
           for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
+          if [ "${{ env.USE_TOSYA }}" = "true" ]; then
+            grep -q "^CONFIG_TOSYA=y$" out/.config || { echo "::error::Missing CONFIG_TOSYA=y in out/.config"; exit 1; }
+            grep -q "^CONFIG_KALLSYMS_ALL=y$" out/.config || { echo "::error::Missing CONFIG_KALLSYMS_ALL=y in out/.config"; exit 1; }
+          fi
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
             grep -q "^CONFIG_FGETPRIORITY=y$" out/.config || { echo "::error::Missing CONFIG_FGETPRIORITY=y in out/.config"; exit 1; }
           fi
@@ -351,6 +376,9 @@ jobs:
           if [ "${USE_FGETPRIORITY}" = "true" ]; then
             args+=(--include-fgetpriority --fgetpriority-sha "${FGETPRIORITY_SHA:-}")
           fi
+          if [ "${USE_TOSYA}" = "true" ]; then
+            args+=(--include-tosya --tosya-sha "${TOSYA_SHA:-}")
+          fi
           python3 kernel/.github/scripts/fetch_module_zips.py "${args[@]}"
           ls -lh modules/
 
@@ -371,7 +399,7 @@ jobs:
   publish_release:
     name: Publish GitHub Release
     needs: [build]
-    if: always() && !cancelled() && needs.build.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    if: always() && !cancelled() && needs.build.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish_release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -400,5 +428,5 @@ jobs:
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variants: `MidoriSU-XX`, `KernelSU-Next`
-            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `Tosya (built-in)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
             - Companion module `.zip`s (NoMount, VPNHide Next, fgetpriority) are attached alongside the kernel zip.
