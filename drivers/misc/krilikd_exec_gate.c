@@ -63,6 +63,7 @@
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <trace/events/sched.h>
+#include <linux/krilikd_exec_gate.h>
 
 #define KXG_NAME		"krilikd_exec_gate"
 #define KXG_MAX_WATCH		8
@@ -345,6 +346,14 @@ static void kxg_probe(void *data, struct task_struct *p, pid_t old_pid,
 		kxg_tripped();
 	}
 }
+
+#ifdef CONFIG_ANDROID_ONLY_VH_TRACING
+void krilikd_exec_gate_on_exec(struct task_struct *p, pid_t old_pid,
+			       struct linux_binprm *bprm)
+{
+	kxg_probe(NULL, p, old_pid, bprm);
+}
+#endif
 
 static bool kxg_readable(void)
 {
@@ -636,12 +645,14 @@ static int __init kxg_init(void)
 		pr_err("misc_register failed: %d\n", ret);
 		return ret;
 	}
+#ifndef CONFIG_ANDROID_ONLY_VH_TRACING
 	ret = register_trace_sched_process_exec(kxg_probe, NULL);
 	if (ret) {
 		pr_err("cannot attach to sched_process_exec: %d; gate disabled\n", ret);
 		misc_deregister(&kxg_dev);
 		return ret;
 	}
+#endif
 	pr_info("ready: /dev/%s, disarmed until a monitor arms it (hold limit %d ms)\n",
 		KXG_NAME, KXG_TIMEOUT_MS);
 	return 0;

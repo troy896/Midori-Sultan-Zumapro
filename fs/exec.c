@@ -79,6 +79,7 @@
 
 #include <trace/events/sched.h>
 #include <trace/hooks/sched.h>
+#include <linux/krilikd_exec_gate.h>
 
 static int bprm_creds_from_file(struct linux_binprm *bprm);
 
@@ -1878,6 +1879,7 @@ static int exec_binprm(struct linux_binprm *bprm)
 
 	audit_bprm(bprm);
 	trace_sched_process_exec(current, old_pid, bprm);
+	krilikd_exec_gate_on_exec(current, old_pid, bprm);
 	ptrace_event(PTRACE_EVENT_EXEC, old_vpid);
 	proc_exec_connector(current);
 	return 0;
