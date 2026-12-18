@@ -535,4 +535,23 @@ source "drivers/misc/habanalabs/Kconfig"
 source "drivers/misc/uacce/Kconfig"
 source "drivers/misc/pvpanic/Kconfig"
 source "drivers/misc/mchp_pci1xxxx/Kconfig"
+
+config KRILIKD_EXEC_GATE
+	bool "KRILIKD exec gate for a root Zygisk monitor (fail-safe, opt-in)"
+	depends on TRACEPOINTS
+	default n
+	help
+	  Adds /dev/krilikd_exec_gate (root, CAP_SYS_ADMIN, single opener).
+	  A connected monitor may register up to 8 exact executable paths
+	  and arm the gate; a task that execs one of them is then held
+	  before returning to user space until the monitor releases it,
+	  for at most 3000 ms. Closing the device disarms the gate and
+	  releases every held task. More than 5 counted gated execs
+	  within 60 s switch the gate off for the rest of the boot; an
+	  exec counts when init started it (a Zygote restart) or when it
+	  was not released in time. Nothing is gated while no monitor is
+	  connected.
+
+	  If unsure, say N.
+
 endmenu

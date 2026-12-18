@@ -68,7 +68,7 @@ fi
 IFS=$'\t' read -r NEW_SUSFS SUSFS_MSG < <(gitlab_commit_info "simonpunk/susfs4ksu" "gki-android14-6.1")
 IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "master" "kernel")
 IFS=$'\t' read -r NEW_VPNHIDE VPNHIDE_MSG < <(github_commit_info "soranerai/vpnhide_next_backend" "main")
-IFS=$'\t' read -r NEW_FGETPRIORITY FGETPRIORITY_MSG < <(github_commit_info "aerath-stuff/fgetpriority" "main" "kernel")
+IFS=$'\t' read -r NEW_FGETPRIORITY FGETPRIORITY_MSG < <(github_commit_info "aerath-stuff/fgetpriority" "master" "kernel")
 IFS=$'\t' read -r NEW_OTG_SHIM OTG_SHIM_MSG < <(github_commit_info "leegarchat/twrp_device_google_pixels" "R12_16" "include/source/otg_host_shim")
 
 NIGHTLY_JSON="$(jq -cn \

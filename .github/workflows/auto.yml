@@ -80,7 +80,13 @@ jobs:
         with:
           pattern: Midori-Cashiris-Zumapro-*
           path: dist
-          merge-multiple: true
+          merge-multiple: false
+
+      - name: Flatten Release Assets
+        run: |
+          mkdir -p release_assets
+          find dist -type f -name '*.zip' -exec cp -f {} release_assets/ \;
+          ls -lh release_assets/
 
       - name: Upload Nightly Release & nightly.json
         env:
@@ -88,4 +94,4 @@ jobs:
           RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
           NIGHTLY_JSON: ${{ needs.check.outputs.nightly_json }}
           RELEASE_NOTES: ${{ needs.check.outputs.release_notes }}
-        run: bash .github/scripts/release_nightly.sh "$RELEASE_TAG" dist "$NIGHTLY_JSON" "$RELEASE_NOTES"
+        run: bash .github/scripts/release_nightly.sh "$RELEASE_TAG" release_assets "$NIGHTLY_JSON" "$RELEASE_NOTES"

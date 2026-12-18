@@ -20,11 +20,14 @@ on:
           - branch link hijacking
           - manual
         default: 'branch link hijacking'
-      use_ccache:
-        description: 'Enable ccache'
-        required: false
-        type: boolean
-        default: true
+      nomount_branch:
+        description: 'NoMount Branch'
+        required: true
+        type: choice
+        options:
+          - master
+          - dev
+        default: 'master'
       ksu_debug:
         description: 'Enable KSU debug & upload vmlinux'
         required: false
@@ -69,10 +72,10 @@ on:
         required: false
         type: string
         default: 'branch link hijacking'
-      use_ccache:
+      nomount_branch:
         required: false
-        type: boolean
-        default: true
+        type: string
+        default: 'master'
       ksu_debug:
         required: false
         type: boolean
@@ -173,7 +176,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       KSU_VARIANT: ${{ matrix.variant }}
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
-      USE_CCACHE: ${{ github.event_name == 'push' || inputs.use_ccache }}
+      NOMOUNT_BRANCH: ${{ inputs.nomount_branch || 'master' }}
       KSU_DEBUG: ${{ github.event_name != 'push' && inputs.ksu_debug }}
       USE_SUSFS: ${{ github.event_name == 'push' || inputs.use_susfs }}
       USE_FGETPRIORITY: ${{ github.event_name == 'push' || inputs.use_fgetpriority }}
@@ -201,7 +204,6 @@ jobs:
             binutils python-is-python3 libssl-dev libelf-dev libdw-dev bison flex bc aria2 ccache zip lz4
 
       - name: Get prebuilt ccache
-        if: env.USE_CCACHE == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ccache-binary
@@ -209,7 +211,6 @@ jobs:
         continue-on-error: true
 
       - name: Install ccache
-        if: env.USE_CCACHE == 'true'
         run: |
           if [ -s ccache-dl/ccache ]; then
             sudo cp -f ccache-dl/ccache /usr/bin/ccache
@@ -219,7 +220,6 @@ jobs:
           ccache --version | head -n 1
 
       - name: Restore Ccache
-        if: env.USE_CCACHE == 'true'
         uses: ./kernel/.github/actions/restore-cache-retry
         with:
           path: .ccache
@@ -228,7 +228,6 @@ jobs:
             ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-
 
       - name: Setup Ccache Wrappers
-        if: env.USE_CCACHE == 'true'
         run: |
           CCACHE_PATH="${{ github.workspace }}/.ccache-bin"
           mkdir -p "$CCACHE_PATH"
@@ -273,18 +272,21 @@ jobs:
       - name: Setup VPNHide Next, fgetpriority, and NoMount
         working-directory: kernel
         run: |
-          git clone --depth=1 https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
+          git clone --depth=1 -b main https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
+          echo "VPNHIDE_SHA=$(git -C /tmp/vpnhide_next rev-parse HEAD)" >> "$GITHUB_ENV"
           bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
 
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
-            git clone --depth=1 https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+            git clone --depth=1 -b master https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+            echo "FGETPRIORITY_SHA=$(git -C fgetpriority rev-parse HEAD)" >> "$GITHUB_ENV"
             ln -sfn ../fgetpriority/kernel drivers/fgetpriority
             sed -i '/^obj-\$(CONFIG_KSU)/i obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' drivers/Makefile
             grep -q "fgetpriority" drivers/Makefile || echo 'obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' >> drivers/Makefile
             grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
           fi
 
-          git clone --depth=1 -b master https://github.com/maxsteeel/nomount.git NoMount
+          git clone --depth=1 -b "${{ env.NOMOUNT_BRANCH }}" https://github.com/maxsteeel/nomount.git NoMount
+          echo "NOMOUNT_SHA=$(git -C NoMount rev-parse HEAD)" >> "$GITHUB_ENV"
           ln -sfn ../NoMount/kernel/src fs/nomount
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
@@ -310,7 +312,7 @@ jobs:
             ./scripts/config --file out/.config -d FGETPRIORITY
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
@@ -335,18 +337,36 @@ jobs:
       - name: Package AnyKernel3 Zip (Ante0 sultan-17-zumapro)
         run: bash kernel/.github/scripts/package_anykernel.sh "${{ matrix.variant }}"
 
+      - name: Fetch Companion Module Zips
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p modules
+          args=(
+            --out modules
+            --nomount-branch "${NOMOUNT_BRANCH}"
+            --nomount-sha "${NOMOUNT_SHA:-}"
+            --vpnhide-sha "${VPNHIDE_SHA:-}"
+          )
+          if [ "${USE_FGETPRIORITY}" = "true" ]; then
+            args+=(--include-fgetpriority --fgetpriority-sha "${FGETPRIORITY_SHA:-}")
+          fi
+          python3 kernel/.github/scripts/fetch_module_zips.py "${args[@]}"
+          ls -lh modules/
+
       - name: Save Ccache
-        if: env.USE_CCACHE == 'true'
         uses: actions/cache/save@v6
         with:
           path: .ccache
           key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
 
-      - name: Upload Kernel Zip
+      - name: Upload Kernel & Module Zips
         uses: actions/upload-artifact@v7
         with:
           name: Midori-Cashiris-Zumapro-${{ matrix.variant }}
-          path: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            modules/*.zip
 
   publish_release:
     name: Publish GitHub Release
@@ -361,17 +381,24 @@ jobs:
         with:
           pattern: Midori-Cashiris-Zumapro-*
           path: dist
-          merge-multiple: true
+          merge-multiple: false
+
+      - name: Flatten Release Assets
+        run: |
+          mkdir -p release_assets
+          find dist -type f -name '*.zip' -exec cp -f {} release_assets/ \;
+          ls -lh release_assets/
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Midori-Cashiris-Zumapro #${{ github.run_number }} (${{ github.sha }})
-          files: dist/*.zip
+          files: release_assets/*.zip
           body: |
             - Base: `Trijal08/anaconda_kernel_google_tensynos` (Linux `6.1.194`) + `Ante0` Stock A17 `CP4A` fixes
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variants: `MidoriSU-XX`, `KernelSU-Next`
-            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `fgetpriority`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Companion module `.zip`s (NoMount, VPNHide Next, fgetpriority) are attached alongside the kernel zip.
