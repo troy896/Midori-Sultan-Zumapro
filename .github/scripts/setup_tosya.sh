@@ -31,8 +31,34 @@ replace_exact(
 )
 replace_exact(
     main_c,
-    "module_init(tosya_init);\nmodule_exit(tosya_exit);",
-    "#ifdef MODULE\nmodule_init(tosya_init);\nmodule_exit(tosya_exit);\n#else\nlate_initcall(tosya_init);\n#endif",
+    """static void __exit tosya_exit(void)
+{
+\tcancel_delayed_work_sync(&tosya_debug_work);
+\tnetlink_exit();
+\ttosya_dir_exit();
+\thooks_remove();
+\tpolicy_free();
+\tpr_info("tosya: unloaded\\n");
+}
+
+module_init(tosya_init);
+module_exit(tosya_exit);""",
+    """#ifdef MODULE
+static void __exit tosya_exit(void)
+{
+\tcancel_delayed_work_sync(&tosya_debug_work);
+\tnetlink_exit();
+\ttosya_dir_exit();
+\thooks_remove();
+\tpolicy_free();
+\tpr_info("tosya: unloaded\\n");
+}
+
+module_init(tosya_init);
+module_exit(tosya_exit);
+#else
+late_initcall(tosya_init);
+#endif""",
 )
 
 # 2. patch.c: use direct kallsyms_lookup_name / kallsyms_on_each_symbol when built-in
@@ -49,8 +75,6 @@ replace_exact(
 \treturn 0;
 }
 
-#define TOSYA_USE_KCFI (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
-
 static unsigned long lookup_exported(const char *symbol)
 {
 \tstruct kprobe kp = { .symbol_name = symbol, .pre_handler = probe_noop };
@@ -62,6 +86,8 @@ static unsigned long lookup_exported(const char *symbol)
 \tunregister_kprobe(&kp);
 \treturn addr;
 }
+
+#define TOSYA_USE_KCFI (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
 
 static noinline unsigned long __nocfi lookup_name(const char *name)
 {
@@ -112,8 +138,9 @@ replace_exact(
 \t\t\t    void *) =
 \t\t\t(void *)lookup_exported("kallsyms_on_each_symbol");
 
-\t\tif (walk)
-\t\t\twalk(find_symbol_cb, ctx);
+\t\tif (!walk)
+\t\t\treturn -EOPNOTSUPP;
+\t\twalk(find_symbol_cb, ctx);
 \t}
 #else
 \t{
@@ -122,8 +149,9 @@ replace_exact(
 \t\t\t    void *) =
 \t\t\t(void *)lookup_exported("kallsyms_on_each_symbol");
 
-\t\tif (walk)
-\t\t\twalk(find_symbol_cb_mod, ctx);
+\t\tif (!walk)
+\t\t\treturn -EOPNOTSUPP;
+\t\twalk(find_symbol_cb_mod, ctx);
 \t}
 #endif""",
     """#ifdef MODULE
@@ -133,8 +161,9 @@ replace_exact(
 \t\t\t    void *) =
 \t\t\t(void *)lookup_exported("kallsyms_on_each_symbol");
 
-\t\tif (walk)
-\t\t\twalk(find_symbol_cb, ctx);
+\t\tif (!walk)
+\t\t\treturn -EOPNOTSUPP;
+\t\twalk(find_symbol_cb, ctx);
 \t}
 #else
 \t{
@@ -143,8 +172,9 @@ replace_exact(
 \t\t\t    void *) =
 \t\t\t(void *)lookup_exported("kallsyms_on_each_symbol");
 
-\t\tif (walk)
-\t\t\twalk(find_symbol_cb_mod, ctx);
+\t\tif (!walk)
+\t\t\treturn -EOPNOTSUPP;
+\t\twalk(find_symbol_cb_mod, ctx);
 \t}
 #endif
 #else
@@ -229,14 +259,14 @@ targets += asm_offsets.s kmi_offsets.h
 
 $(obj)/hooks_asm.o: $(obj)/kmi_offsets.h
 
-$(obj)/asm_offsets.s: $(src)/asm_offsets.c FORCE
+$(obj)/asm_offsets.s: $(srctree)/$(src)/asm_offsets.c FORCE
 	$(call if_changed_dep,cc_s_c)
 
 $(obj)/kmi_offsets.h: $(obj)/asm_offsets.s
 	$(Q)sed -ne 's/.*->\([A-Za-z0-9_]*\) [$$#]*\([0-9][0-9]*\).*/#define \1 \2/p' $< > $@
 
-ccflags-y += -I$(src)/include -I$(src)
-asflags-y += -I$(obj) -I$(src)/include -I$(src)
+ccflags-y += -I$(srctree)/$(src)/include -I$(srctree)/$(src)
+asflags-y += -I$(obj) -I$(srctree)/$(src)/include -I$(srctree)/$(src)
 EOF
 
 ln -sfn ../Tosya/src drivers/tosya
