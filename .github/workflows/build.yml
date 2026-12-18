@@ -8,10 +8,10 @@ on:
         required: true
         type: choice
         options:
-          - all
           - MidoriSU-XX
           - KernelSU-Next
-        default: 'all'
+          - all
+        default: 'MidoriSU-XX'
       hook_mode:
         description: 'MidoriSU-XX Hook Mode'
         required: true
@@ -60,7 +60,7 @@ on:
       ksu_variant:
         required: false
         type: string
-        default: 'all'
+        default: 'MidoriSU-XX'
       variants_json:
         required: false
         type: string
@@ -141,12 +141,12 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_call" ] && [ -n '${{ inputs.variants_json }}' ]; then
             variants='${{ inputs.variants_json }}'
           elif [ "${{ github.event_name }}" = "push" ]; then
-            variants='["MidoriSU-XX","KernelSU-Next"]'
+            variants='["MidoriSU-XX"]'
           else
-            case "${{ inputs.ksu_variant || 'all' }}" in
-              MidoriSU-XX)   variants='["MidoriSU-XX"]' ;;
+            case "${{ inputs.ksu_variant || 'MidoriSU-XX' }}" in
               KernelSU-Next) variants='["KernelSU-Next"]' ;;
-              all|*)         variants='["MidoriSU-XX","KernelSU-Next"]' ;;
+              all)           variants='["MidoriSU-XX","KernelSU-Next"]' ;;
+              MidoriSU-XX|*) variants='["MidoriSU-XX"]' ;;
             esac
           fi
           echo "variants=$variants" >> "$GITHUB_OUTPUT"

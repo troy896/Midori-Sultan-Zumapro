@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      include_ksu_next:
+        description: 'Also check and build KernelSU-Next variant'
+        required: false
+        type: boolean
+        default: false
       release_tag:
         description: 'Target release tag for nightly.json tracking'
         required: false
@@ -39,6 +44,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag || 'Nightly' }}
           FORCE_BUILD: ${{ inputs.force_build }}
+          INCLUDE_KSU_NEXT: ${{ inputs.include_ksu_next }}
         run: bash .github/scripts/check_upstream.sh
 
   sync_susfs:

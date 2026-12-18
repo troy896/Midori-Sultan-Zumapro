@@ -3,6 +3,7 @@ set -euo pipefail
 
 RELEASE_TAG="${RELEASE_TAG:-Nightly}"
 FORCE_BUILD="${FORCE_BUILD:-false}"
+INCLUDE_KSU_NEXT="${INCLUDE_KSU_NEXT:-false}"
 
 github_commit_info() {
   local repo="$1"
@@ -45,17 +46,29 @@ if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
   fi
 fi
 
+OLD_KSU_NEXT=""
+OLD_ANTE0_PATCHES=""
+if [ -s "$OLD_JSON" ]; then
+  OLD_KSU_NEXT="$(jq -r '.ksu_next // ""' "$OLD_JSON")"
+  OLD_ANTE0_PATCHES="$(jq -r '.ante0_patches // ""' "$OLD_JSON")"
+fi
+
 NEW_SOURCE="$(git rev-parse HEAD)"
 SOURCE_MSG="$(git log -1 --pretty=%s)"
 
 IFS=$'\t' read -r NEW_REXXSU REXXSU_MSG < <(github_commit_info "RexxSU/KernelSU" "rebase" "kernel")
 IFS=$'\t' read -r NEW_MIDORI_KSU MIDORI_KSU_MSG < <(github_commit_info "midori01/KernelSU" "xx")
-IFS=$'\t' read -r NEW_KSU_NEXT KSU_NEXT_MSG < <(github_commit_info "KernelSU-Next/KernelSU-Next" "dev" "kernel")
+if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
+  IFS=$'\t' read -r NEW_KSU_NEXT KSU_NEXT_MSG < <(github_commit_info "KernelSU-Next/KernelSU-Next" "dev" "kernel")
+  IFS=$'\t' read -r NEW_ANTE0_PATCHES ANTE0_PATCHES_MSG < <(github_commit_info "Ante0/kernel_patches" "main" "next")
+else
+  NEW_KSU_NEXT="${OLD_KSU_NEXT}"
+  NEW_ANTE0_PATCHES="${OLD_ANTE0_PATCHES}"
+fi
 IFS=$'\t' read -r NEW_SUSFS SUSFS_MSG < <(gitlab_commit_info "simonpunk/susfs4ksu" "gki-android14-6.1")
 IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "master" "kernel")
 IFS=$'\t' read -r NEW_VPNHIDE VPNHIDE_MSG < <(github_commit_info "soranerai/vpnhide_next_backend" "main")
 IFS=$'\t' read -r NEW_FGETPRIORITY FGETPRIORITY_MSG < <(github_commit_info "aerath-stuff/fgetpriority" "main" "kernel")
-IFS=$'\t' read -r NEW_ANTE0_PATCHES ANTE0_PATCHES_MSG < <(github_commit_info "Ante0/kernel_patches" "main" "next")
 IFS=$'\t' read -r NEW_OTG_SHIM OTG_SHIM_MSG < <(github_commit_info "leegarchat/twrp_device_google_pixels" "R12_16" "include/source/otg_host_shim")
 
 NIGHTLY_JSON="$(jq -cn \
@@ -85,9 +98,16 @@ add_note() {
 EOF
 }
 
+add_shared_variants() {
+  BUILD_VARIANTS+=("MidoriSU-XX")
+  if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
+    BUILD_VARIANTS+=("KernelSU-Next")
+  fi
+}
+
 if [ "$FORCE_BUILD" = "true" ] || [ ! -s "$OLD_JSON" ]; then
-  echo "[+] First run or force_build=true: scheduling both variants."
-  BUILD_VARIANTS=("MidoriSU-XX" "KernelSU-Next")
+  echo "[+] First run or force_build=true: scheduling MidoriSU-XX (include_ksu_next=${INCLUDE_KSU_NEXT})."
+  add_shared_variants
   if [ ! -s "$OLD_JSON" ]; then
     SUSFS_CHANGED="true"
   fi
@@ -96,37 +116,35 @@ else
   OLD_SOURCE="$(jq -r '.source // ""' "$OLD_JSON")"
   OLD_REXXSU="$(jq -r '.rexxsu // ""' "$OLD_JSON")"
   OLD_MIDORI_KSU="$(jq -r '.midori_ksu // ""' "$OLD_JSON")"
-  OLD_KSU_NEXT="$(jq -r '.ksu_next // ""' "$OLD_JSON")"
   OLD_SUSFS="$(jq -r '.susfs // ""' "$OLD_JSON")"
   OLD_NOMOUNT="$(jq -r '.nomount // ""' "$OLD_JSON")"
   OLD_VPNHIDE="$(jq -r '.vpnhide_next // ""' "$OLD_JSON")"
   OLD_FGETPRIORITY="$(jq -r '.fgetpriority // ""' "$OLD_JSON")"
-  OLD_ANTE0_PATCHES="$(jq -r '.ante0_patches // ""' "$OLD_JSON")"
   OLD_OTG_SHIM="$(jq -r '.otg_shim // ""' "$OLD_JSON")"
 
   if [ "$OLD_SOURCE" != "$NEW_SOURCE" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     add_note "Kernel Source" "$NEW_SOURCE" "$SOURCE_MSG"
   fi
   if [ "$OLD_SUSFS" != "$NEW_SUSFS" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     SUSFS_CHANGED="true"
     add_note "SUSFS" "$NEW_SUSFS" "$SUSFS_MSG"
   fi
   if [ "$OLD_NOMOUNT" != "$NEW_NOMOUNT" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     add_note "NoMount" "$NEW_NOMOUNT" "$NOMOUNT_MSG"
   fi
   if [ "$OLD_VPNHIDE" != "$NEW_VPNHIDE" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     add_note "VPNHide Next" "$NEW_VPNHIDE" "$VPNHIDE_MSG"
   fi
   if [ "$OLD_FGETPRIORITY" != "$NEW_FGETPRIORITY" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     add_note "fgetpriority" "$NEW_FGETPRIORITY" "$FGETPRIORITY_MSG"
   fi
   if [ "$OLD_OTG_SHIM" != "$NEW_OTG_SHIM" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX" "KernelSU-Next")
+    add_shared_variants
     add_note "otg_host_shim" "$NEW_OTG_SHIM" "$OTG_SHIM_MSG"
   fi
   if [ "$OLD_REXXSU" != "$NEW_REXXSU" ]; then
@@ -137,13 +155,15 @@ else
     BUILD_VARIANTS+=("MidoriSU-XX")
     add_note "MidoriSU-XX" "$NEW_MIDORI_KSU" "$MIDORI_KSU_MSG"
   fi
-  if [ "$OLD_KSU_NEXT" != "$NEW_KSU_NEXT" ]; then
-    BUILD_VARIANTS+=("KernelSU-Next")
-    add_note "KernelSU-Next" "$NEW_KSU_NEXT" "$KSU_NEXT_MSG"
-  fi
-  if [ "$OLD_ANTE0_PATCHES" != "$NEW_ANTE0_PATCHES" ]; then
-    BUILD_VARIANTS+=("KernelSU-Next")
-    add_note "Ante0 Kernel Patches (next)" "$NEW_ANTE0_PATCHES" "$ANTE0_PATCHES_MSG"
+  if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
+    if [ "$OLD_KSU_NEXT" != "$NEW_KSU_NEXT" ]; then
+      BUILD_VARIANTS+=("KernelSU-Next")
+      add_note "KernelSU-Next" "$NEW_KSU_NEXT" "$KSU_NEXT_MSG"
+    fi
+    if [ "$OLD_ANTE0_PATCHES" != "$NEW_ANTE0_PATCHES" ]; then
+      BUILD_VARIANTS+=("KernelSU-Next")
+      add_note "Ante0 Kernel Patches (next)" "$NEW_ANTE0_PATCHES" "$ANTE0_PATCHES_MSG"
+    fi
   fi
 fi
 
