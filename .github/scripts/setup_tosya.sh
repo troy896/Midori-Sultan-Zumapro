@@ -14,6 +14,7 @@ fi
 
 echo "[+] Adapting Tosya/src for built-in kernel build (no CONFIG_KPROBES / MODULE)..."
 python3 - <<'PYEOF'
+import re
 from pathlib import Path
 
 def replace_exact(path: Path, old: str, new: str) -> None:
@@ -124,10 +125,29 @@ static noinline unsigned long __nocfi lookup_name(const char *name)
 \treturn fn ? fn(name) : 0;
 }
 #else
+static unsigned long lookup_exported(const char *symbol)
+{
+\treturn kallsyms_lookup_name(symbol);
+}
+
 static unsigned long lookup_name(const char *name)
 {
 \treturn kallsyms_lookup_name(name);
 }
+#endif""",
+)
+replace_exact(
+    patch_c,
+    """\traw = lookup_name(name);
+\tlookup_size = (void *)lookup_exported("kallsyms_lookup_size_offset");
+\tif (raw && lookup_size && lookup_size(raw, &bytes, &offset)) {""",
+    """\traw = lookup_name(name);
+#ifdef MODULE
+\tlookup_size = (void *)lookup_exported("kallsyms_lookup_size_offset");
+\tif (raw && lookup_size && lookup_size(raw, &bytes, &offset)) {
+#else
+\t(void)lookup_size;
+\tif (raw && kallsyms_lookup_size_offset(raw, &bytes, &offset)) {
 #endif""",
 )
 replace_exact(
@@ -236,6 +256,36 @@ replace_exact(
     "\td = tosya_call_orig_d_alloc_parallel(parent, masked, &wq);",
 )
 
+# 5. Generate Tosya/src/Kbuild dynamically from upstream tosya-objs
+mk_text = Path("Tosya/src/Makefile").read_text(encoding="utf-8")
+mk_joined = mk_text.replace("\\\n", " ")
+m = re.search(r"^tosya-objs\s*:=\s*(.+)$", mk_joined, flags=re.MULTILINE)
+if not m:
+    raise SystemExit("Could not parse tosya-objs from Tosya/src/Makefile")
+tosya_objs = " ".join(m.group(1).split())
+if "main.o" not in tosya_objs:
+    raise SystemExit(f"Unexpected tosya-objs value: {tosya_objs!r}")
+
+kbuild = (
+    "obj-$(CONFIG_TOSYA) += tosya.o\n"
+    f"tosya-y := {tosya_objs}\n"
+    "\n"
+    "targets += asm_offsets.s kmi_offsets.h\n"
+    "\n"
+    "$(obj)/hooks_asm.o: $(obj)/kmi_offsets.h\n"
+    "\n"
+    "$(obj)/asm_offsets.s: $(srctree)/$(src)/asm_offsets.c FORCE\n"
+    "\t$(call if_changed_dep,cc_s_c)\n"
+    "\n"
+    "$(obj)/kmi_offsets.h: $(obj)/asm_offsets.s\n"
+    "\t$(Q)sed -ne 's/.*->\\([A-Za-z0-9_]*\\) [$$#]*\\([0-9][0-9]*\\).*/#define \\1 \\2/p' $< > $@\n"
+    "\n"
+    "ccflags-y += -I$(srctree)/$(src)/include -I$(srctree)/$(src)\n"
+    "asflags-y += -I$(obj) -I$(srctree)/$(src)/include -I$(srctree)/$(src)\n"
+)
+Path("Tosya/src/Kbuild").write_text(kbuild, encoding="utf-8")
+print(f"[+] Generated Tosya/src/Kbuild with tosya-y := {tosya_objs}")
+
 print("[+] Tosya/src patched cleanly for built-in build.")
 PYEOF
 
@@ -247,26 +297,6 @@ config TOSYA
 	help
 	  Built-in Tosya kernel engine (Generic Netlink v10) for HMA/HMA-OSS
 	  UID, package directory, and cgroup hiding.
-EOF
-
-cat > Tosya/src/Kbuild <<'EOF'
-obj-$(CONFIG_TOSYA) += tosya.o
-tosya-y := main.o patch.o callsite.o a64_scan.o inline_alloc.o status.o \
-	tag.o hooks.o hooks_asm.o inode_index.o inode_hook.o dir_mask.o \
-	dir_index.o dir_guard.o dir_hook.o policy.o policy_build.o netlink.o
-
-targets += asm_offsets.s kmi_offsets.h
-
-$(obj)/hooks_asm.o: $(obj)/kmi_offsets.h
-
-$(obj)/asm_offsets.s: $(srctree)/$(src)/asm_offsets.c FORCE
-	$(call if_changed_dep,cc_s_c)
-
-$(obj)/kmi_offsets.h: $(obj)/asm_offsets.s
-	$(Q)sed -ne 's/.*->\([A-Za-z0-9_]*\) [$$#]*\([0-9][0-9]*\).*/#define \1 \2/p' $< > $@
-
-ccflags-y += -I$(srctree)/$(src)/include -I$(srctree)/$(src)
-asflags-y += -I$(obj) -I$(srctree)/$(src)/include -I$(srctree)/$(src)
 EOF
 
 ln -sfn ../Tosya/src drivers/tosya
