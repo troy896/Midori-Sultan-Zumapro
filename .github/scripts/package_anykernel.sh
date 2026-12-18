@@ -15,7 +15,7 @@ SHORT_SHA="$(git -C "$KERNEL_DIR" rev-parse --short HEAD)"
 ZIP_NAME="Midori-Cashiris-Zumapro-komodo-${VARIANT}-$(date +%Y%m%d)-${SHORT_SHA}.zip"
 
 rm -rf anykernel
-git clone --depth=1 --branch sultan-17-zumapro https://github.com/Ante0/AnyKernel3.git anykernel
+bash "${KERNEL_DIR}/.github/scripts/git_clone_retry.sh" anykernel --depth=1 --branch sultan-17-zumapro https://github.com/Ante0/AnyKernel3.git
 
 cp "$IMAGE" anykernel/Image.lz4
 cat "$DTB_DIR"/*.dtb > anykernel/dtb

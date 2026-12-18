@@ -7,13 +7,14 @@ USE_SUSFS="${USE_SUSFS:-true}"
 SUSFS_COMMIT="${SUSFS_COMMIT:-}"
 KERNEL_DIR="${KERNEL_DIR:-$(pwd)}"
 WORK_DIR="${WORK_DIR:-$(cd "${KERNEL_DIR}/.." && pwd)}"
+CLONE_RETRY="${KERNEL_DIR}/.github/scripts/git_clone_retry.sh"
 
 cd "$KERNEL_DIR"
 
 echo "[+] Setting up otg_host_shim..."
 OTG_SHIM_DIR="${WORK_DIR}/otg_host_shim"
 rm -rf "$OTG_SHIM_DIR"
-git clone --depth=1 -b R12_16 https://github.com/leegarchat/twrp_device_google_pixels.git "$OTG_SHIM_DIR"
+bash "$CLONE_RETRY" "$OTG_SHIM_DIR" --depth=1 -b R12_16 https://github.com/leegarchat/twrp_device_google_pixels.git
 cp "$OTG_SHIM_DIR/include/source/otg_host_shim/otg_host_shim.c" \
   "$KERNEL_DIR/google-modules/soc/gs/drivers/usb/dwc3/"
 patch -p1 --batch --forward < "$KERNEL_DIR/.github/patches/sultan/otg_host_shim.patch"
@@ -24,10 +25,10 @@ clone_susfs() {
   rm -rf "$susfs_dir"
   git ls-remote "$susfs_repo" >/dev/null 2>&1 || susfs_repo="https://github.com/midori01/susfs4ksu"
   if [ -n "$SUSFS_COMMIT" ]; then
-    git clone "$susfs_repo" "$susfs_dir"
+    bash "$CLONE_RETRY" "$susfs_dir" "$susfs_repo"
     git -C "$susfs_dir" checkout "$SUSFS_COMMIT"
   else
-    git clone --depth 1 --branch gki-android14-6.1 "$susfs_repo" "$susfs_dir"
+    bash "$CLONE_RETRY" "$susfs_dir" --depth 1 --branch gki-android14-6.1 "$susfs_repo"
   fi
   cp "$susfs_dir"/kernel_patches/fs/* fs/
   cp "$susfs_dir"/kernel_patches/include/linux/* include/linux/
@@ -45,7 +46,7 @@ case "$VARIANT" in
     export KSU_VERSION
 
     rm -rf KernelSU
-    git clone --branch rebase "https://github.com/RexxSU/KernelSU.git" KernelSU
+    bash "$CLONE_RETRY" KernelSU --branch rebase "https://github.com/RexxSU/KernelSU.git"
     bash "$KERNEL_DIR/.github/scripts/setup_ksu.sh"
 
     kp() {
@@ -93,7 +94,7 @@ case "$VARIANT" in
 
     echo "[+] Setting up KernelSU-Next (dev) with inline SUSFS..."
     rm -rf KernelSU-Next
-    git clone -b dev https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU-Next
+    bash "$CLONE_RETRY" KernelSU-Next -b dev https://github.com/KernelSU-Next/KernelSU-Next.git
     ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
     grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
     grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
@@ -104,7 +105,7 @@ case "$VARIANT" in
 
     ANTE0_PATCHES="${WORK_DIR}/ante0_kernel_patches"
     rm -rf "$ANTE0_PATCHES"
-    git clone --depth=1 https://github.com/Ante0/kernel_patches.git "$ANTE0_PATCHES"
+    bash "$CLONE_RETRY" "$ANTE0_PATCHES" --depth=1 https://github.com/Ante0/kernel_patches.git
 
     echo "[+] Applying 10_enable_susfs_for_ksu.patch (expected rejects fixed below)..."
     patch -p1 --batch --forward -d KernelSU-Next < "$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" || true

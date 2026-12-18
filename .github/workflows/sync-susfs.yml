@@ -30,7 +30,7 @@ jobs:
           SUSFS_DIR="/tmp/susfs4ksu"
           SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu"
           git ls-remote "$SUSFS_REPO" >/dev/null 2>&1 || SUSFS_REPO="https://github.com/midori01/susfs4ksu"
-          git clone --depth 1 --no-single-branch "$SUSFS_REPO" "$SUSFS_DIR"
+          bash .github/scripts/git_clone_retry.sh "$SUSFS_DIR" --depth 1 --no-single-branch "$SUSFS_REPO"
 
       - name: Setup Sparse GKI Tree (android14-6.1-lts)
         run: |

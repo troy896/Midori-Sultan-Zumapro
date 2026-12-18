@@ -272,12 +272,12 @@ jobs:
       - name: Setup VPNHide Next, fgetpriority, and NoMount
         working-directory: kernel
         run: |
-          git clone --depth=1 -b main https://github.com/soranerai/vpnhide_next_backend.git /tmp/vpnhide_next
+          bash .github/scripts/git_clone_retry.sh /tmp/vpnhide_next --depth=1 -b main https://github.com/soranerai/vpnhide_next_backend.git
           echo "VPNHIDE_SHA=$(git -C /tmp/vpnhide_next rev-parse HEAD)" >> "$GITHUB_ENV"
           bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
 
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
-            git clone --depth=1 -b master https://github.com/aerath-stuff/fgetpriority.git fgetpriority
+            bash .github/scripts/git_clone_retry.sh fgetpriority --depth=1 -b master https://github.com/aerath-stuff/fgetpriority.git
             echo "FGETPRIORITY_SHA=$(git -C fgetpriority rev-parse HEAD)" >> "$GITHUB_ENV"
             ln -sfn ../fgetpriority/kernel drivers/fgetpriority
             sed -i '/^obj-\$(CONFIG_KSU)/i obj-$(CONFIG_FGETPRIORITY) += fgetpriority/' drivers/Makefile
@@ -285,7 +285,7 @@ jobs:
             grep -q "drivers/fgetpriority/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/fgetpriority/Kconfig"' drivers/Kconfig
           fi
 
-          git clone --depth=1 -b "${{ env.NOMOUNT_BRANCH }}" https://github.com/maxsteeel/nomount.git NoMount
+          bash .github/scripts/git_clone_retry.sh NoMount --depth=1 -b "${{ env.NOMOUNT_BRANCH }}" https://github.com/maxsteeel/nomount.git
           echo "NOMOUNT_SHA=$(git -C NoMount rev-parse HEAD)" >> "$GITHUB_ENV"
           ln -sfn ../NoMount/kernel/src fs/nomount
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
