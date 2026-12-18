@@ -6,7 +6,7 @@ cd "$KERNEL_DIR"
 
 echo "[+] Cloning Rouyashiki/Tosya (main)..."
 rm -rf Tosya
-git clone --depth=1 -b main https://github.com/Rouyashiki/Tosya.git Tosya
+bash "${KERNEL_DIR}/.github/scripts/git_clone_retry.sh" Tosya --depth=1 -b main https://github.com/Rouyashiki/Tosya.git
 
 if [ -n "${GITHUB_ENV:-}" ]; then
   echo "TOSYA_SHA=$(git -C Tosya rev-parse HEAD)" >> "$GITHUB_ENV"
