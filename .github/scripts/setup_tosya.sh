@@ -211,8 +211,76 @@ replace_exact(
 #endif""",
 )
 
-# 3. callsite.c: skip BL sites inside tosya_* functions when built-in
+# 3. callsite.c: skip BL sites inside tosya_* functions when built-in,
+#    and skip unreadable text pages (e.g. pKVM HYPERVISOR_TEXT) in scan_range()
 callsite_c = Path("Tosya/src/callsite.c")
+replace_exact(
+    callsite_c,
+    """static int scan_range(unsigned long start, unsigned long end,
+\t\t      const struct tosya_callsite_hook *hooks, size_t count,
+\t\t      u32 hook_mask, struct callsite_scan_state *st)
+{
+\tunsigned long pc;
+\tsize_t i, k;
+
+\tfor (pc = start; pc < end; pc += PAGE_SIZE) {
+\t\tconst size_t bytes = min_t(size_t, PAGE_SIZE, end - pc);
+\t\tconst size_t words = bytes / sizeof(u32);
+
+\t\tif (!tosya_read((const void *)pc, st->chunk, bytes)) {
+\t\t\tpr_err("tosya: callsite text read failed at %#lx\\n",
+\t\t\t       pc);
+\t\t\treturn -EFAULT;
+\t\t}""",
+    """static int scan_range(unsigned long start, unsigned long end,
+\t\t      const struct tosya_callsite_hook *hooks, size_t count,
+\t\t      u32 hook_mask, struct callsite_scan_state *st)
+{
+\tunsigned long pc;
+\tsize_t i, k;
+\tsize_t readable = 0, skipped = 0;
+
+\tfor (pc = start; pc < end; pc += PAGE_SIZE) {
+\t\tconst size_t bytes = min_t(size_t, PAGE_SIZE, end - pc);
+\t\tconst size_t words = bytes / sizeof(u32);
+
+\t\tif (!tosya_read((const void *)pc, st->chunk, bytes)) {
+\t\t\tskipped++;
+\t\t\tcontinue;
+\t\t}
+\t\treadable++;""",
+)
+replace_exact(
+    callsite_c,
+    """\t\t\t\tst->hits[st->nhits].hook_idx = (u32)k;
+\t\t\t\tst->nhits++;
+\t\t\t\tbreak;
+\t\t\t}
+\t\t}
+\t}
+\treturn 0;
+}
+
+int tosya_callsite_install_all(""",
+    """\t\t\t\tst->hits[st->nhits].hook_idx = (u32)k;
+\t\t\t\tst->nhits++;
+\t\t\t\tbreak;
+\t\t\t}
+\t\t}
+\t}
+\tif (readable == 0) {
+\t\tpr_err("tosya: callsite text read failed across %#lx-%#lx (%zu page(s))\\n",
+\t\t       start, end, skipped);
+\t\treturn -EFAULT;
+\t}
+\tif (skipped > 0)
+\t\tpr_info("tosya: skipped %zu unreadable text page(s) in %#lx-%#lx (e.g. pKVM hyp text)\\n",
+\t\t\tskipped, start, end);
+\treturn 0;
+}
+
+int tosya_callsite_install_all(""",
+)
 replace_exact(
     callsite_c,
     "#include <linux/string.h>",
