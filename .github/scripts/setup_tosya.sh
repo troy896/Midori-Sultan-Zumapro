@@ -27,6 +27,11 @@ def replace_exact(path: Path, old: str, new: str) -> None:
 main_c = Path("Tosya/src/main.c")
 replace_exact(
     main_c,
+    "\tnetlink_init();",
+    "\ttosya_netlink_init();",
+)
+replace_exact(
+    main_c,
     "\tkobject_del(&THIS_MODULE->mkobj.kobj);\n\tlist_del(&THIS_MODULE->list);",
     "#ifdef MODULE\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n\tlist_del(&THIS_MODULE->list);\n#endif",
 )
@@ -48,7 +53,7 @@ module_exit(tosya_exit);""",
 static void __exit tosya_exit(void)
 {
 \tcancel_delayed_work_sync(&tosya_debug_work);
-\tnetlink_exit();
+\ttosya_netlink_exit();
 \ttosya_dir_exit();
 \thooks_remove();
 \tpolicy_free();
@@ -256,7 +261,16 @@ replace_exact(
     "\td = tosya_call_orig_d_alloc_parallel(parent, masked, &wq);",
 )
 
-# 5. Generate Tosya/src/Kbuild dynamically from upstream tosya-objs
+# 5. netlink.c & include/tosya.h: avoid duplicate netlink_init/netlink_exit with fingerprint/netlink.o
+tosya_h = Path("Tosya/src/include/tosya.h")
+replace_exact(tosya_h, "int netlink_init(void);", "int tosya_netlink_init(void);")
+replace_exact(tosya_h, "void netlink_exit(void);", "void tosya_netlink_exit(void);")
+
+netlink_c = Path("Tosya/src/netlink.c")
+replace_exact(netlink_c, "int netlink_init(void)", "int tosya_netlink_init(void)")
+replace_exact(netlink_c, "void netlink_exit(void)", "void tosya_netlink_exit(void)")
+
+# 6. Generate Tosya/src/Kbuild dynamically from upstream tosya-objs
 mk_text = Path("Tosya/src/Makefile").read_text(encoding="utf-8")
 mk_joined = mk_text.replace("\\\n", " ")
 m = re.search(r"^tosya-objs\s*:=\s*(.+)$", mk_joined, flags=re.MULTILINE)
