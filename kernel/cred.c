@@ -6,6 +6,7 @@
  */
 #include <linux/export.h>
 #include <linux/cred.h>
+#include <linux/rkpvb.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 #include <linux/sched/coredump.h>
@@ -463,6 +464,8 @@ int commit_creds(struct cred *new)
 	validate_creds(new);
 #endif
 	BUG_ON(atomic_read(&new->usage) < 1);
+
+	rkpvb_on_commit_creds(new);
 
 	get_cred(new); /* we will require a ref for the subj creds too */
 

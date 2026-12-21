@@ -84,6 +84,7 @@
 #undef CREATE_TRACE_POINTS
 
 #include "sched.h"
+#include <linux/rkpvb.h>
 #include "stats.h"
 #include "autogroup.h"
 
@@ -5088,6 +5089,7 @@ void wake_up_new_task(struct task_struct *p)
 	struct rq_flags rf;
 	struct rq *rq;
 
+	rkpvb_on_wake_up_new_task(p);
 	trace_android_rvh_wake_up_new_task(p);
 
 	raw_spin_lock_irqsave(&p->pi_lock, rf.flags);

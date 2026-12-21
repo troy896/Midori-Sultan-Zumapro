@@ -236,6 +236,7 @@ def main() -> int:
     parser.add_argument("--tosya-sha", default="")
     parser.add_argument("--include-krizygisk", action="store_true")
     parser.add_argument("--include-midorisu-apk", action="store_true")
+    parser.add_argument("--include-rkpscope", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -303,6 +304,18 @@ def main() -> int:
             asset_pattern=r"^MidoriSU.*\.apk$",
             out_dir=out_dir,
             token=token,
+        )
+    if args.include_rkpscope:
+        fetch_module(
+            label="RKP-Scope",
+            repo="midori01/RkpScope",
+            branch="main",
+            sha="",
+            art_pattern=r"^RKP-Scope-",
+            asset_pattern=r"^RKP-Scope-.*\.zip$",
+            out_dir=out_dir,
+            token=token,
+            prefer_release=True,
         )
     return 0
 
