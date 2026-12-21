@@ -7,7 +7,7 @@ NIGHTLY_JSON="${3:?Usage: $0 <release_tag> <dist_dir> <nightly_json> <release_no
 RELEASE_NOTES="${4:?Usage: $0 <release_tag> <dist_dir> <nightly_json> <release_notes>}"
 
 shopt -s nullglob
-FILES=("${DIST_DIR}"/*.zip)
+FILES=("${DIST_DIR}"/*.zip "${DIST_DIR}"/*.apk)
 (( ${#FILES[@]} )) || { echo "::error::No ZIP files found in ${DIST_DIR}"; exit 1; }
 
 printf '%s\n' "$NIGHTLY_JSON" | jq . > "${DIST_DIR}/nightly.json"

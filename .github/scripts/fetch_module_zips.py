@@ -157,6 +157,41 @@ def fetch_from_releases(
     return None
 
 
+def fetch_release_apk(
+    label: str,
+    repo: str,
+    asset_pattern: str,
+    out_dir: Path,
+    token: str | None,
+) -> None:
+    asset_re = re.compile(asset_pattern)
+    releases = api_get_json(f"https://api.github.com/repos/{repo}/releases?per_page=5", token)
+    if not isinstance(releases, list):
+        print(f"::warning::Could not fetch {label} releases ({repo})")
+        return
+    for rel in releases:
+        if rel.get("draft"):
+            continue
+        tag = rel.get("tag_name", "release")
+        for asset in rel.get("assets", []):
+            name = asset.get("name", "")
+            if asset_re.search(name):
+                raw = download_bytes(asset["browser_download_url"])
+                if not raw:
+                    continue
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                        if "AndroidManifest.xml" not in zf.namelist():
+                            continue
+                except zipfile.BadZipFile:
+                    continue
+                dest = out_dir / name
+                dest.write_bytes(raw)
+                print(f"[+] Bundled {label}: {name} ({len(raw)} bytes, Release {tag})")
+                return
+    print(f"::warning::Could not fetch {label} APK from {repo}")
+
+
 def fetch_module(
     label: str,
     repo: str,
@@ -166,13 +201,19 @@ def fetch_module(
     asset_pattern: str,
     out_dir: Path,
     token: str | None,
+    prefer_release: bool = False,
 ) -> None:
     art_re = re.compile(art_pattern)
     asset_re = re.compile(asset_pattern)
 
-    res = fetch_from_actions(repo, branch, sha, art_re, token)
-    if not res:
+    if prefer_release:
         res = fetch_from_releases(repo, asset_re, token)
+        if not res:
+            res = fetch_from_actions(repo, branch, sha, art_re, token)
+    else:
+        res = fetch_from_actions(repo, branch, sha, art_re, token)
+        if not res:
+            res = fetch_from_releases(repo, asset_re, token)
     if not res:
         print(f"::warning::Could not fetch companion module zip for {label} ({repo})")
         return
@@ -193,6 +234,8 @@ def main() -> int:
     parser.add_argument("--fgetpriority-sha", default="")
     parser.add_argument("--include-tosya", action="store_true")
     parser.add_argument("--tosya-sha", default="")
+    parser.add_argument("--include-krizygisk", action="store_true")
+    parser.add_argument("--include-midorisu-apk", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -236,8 +279,28 @@ def main() -> int:
             repo="Rouyashiki/Tosya",
             branch="main",
             sha=args.tosya_sha,
-            art_pattern=r"^Tosya-.*-all-kmi-arm64",
+            art_pattern=r"^(Tosya-.*-all-kmi-arm64|tosya-module-)",
             asset_pattern=r"^Tosya-.*-all-kmi-arm64\.zip$",
+            out_dir=out_dir,
+            token=token,
+        )
+    if args.include_krizygisk:
+        fetch_module(
+            label="KriZygisk",
+            repo="krilikd-factory/KriZygisk",
+            branch="main",
+            sha="",
+            art_pattern=r"^KriZygisk-.*-release$",
+            asset_pattern=r"^KriZygisk-.*-release\.zip$",
+            out_dir=out_dir,
+            token=token,
+            prefer_release=True,
+        )
+    if args.include_midorisu_apk:
+        fetch_release_apk(
+            label="MidoriSU APK",
+            repo="midori01/KernelSU",
+            asset_pattern=r"^MidoriSU.*\.apk$",
             out_dir=out_dir,
             token=token,
         )

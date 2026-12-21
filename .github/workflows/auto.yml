@@ -85,7 +85,7 @@ jobs:
       - name: Flatten Release Assets
         run: |
           mkdir -p release_assets
-          find dist -type f -name '*.zip' -exec cp -f {} release_assets/ \;
+          find dist -type f \( -name '*.zip' -o -name '*.apk' \) -exec cp -f {} release_assets/ \;
           ls -lh release_assets/
 
       - name: Upload Nightly Release & nightly.json
