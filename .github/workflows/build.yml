@@ -295,7 +295,7 @@ jobs:
           if [ ! -x "${CLANG_DIR}/bin/clang" ]; then
             echo "[+] Downloading clang-${{ env.CLANG_VERSION }} into ${CLANG_DIR}..."
             mkdir -p "$CLANG_DIR"
-            retry aria2c -s16 -x16 -k1M "$MIRROR/clang-${{ env.CLANG_VERSION }}.tar.gz" -o "${TC_ROOT}/clang.tar.gz"
+            retry aria2c -s16 -x16 -k1M -d "$TC_ROOT" -o clang.tar.gz "$MIRROR/clang-${{ env.CLANG_VERSION }}.tar.gz"
             tar -xzf "${TC_ROOT}/clang.tar.gz" -C "$CLANG_DIR"
             rm -f "${TC_ROOT}/clang.tar.gz"
           else
@@ -304,7 +304,7 @@ jobs:
           if [ ! -d "${BT_DIR}/linux-x86/bin" ]; then
             echo "[+] Downloading build-tools into ${BT_DIR}..."
             mkdir -p "$BT_DIR"
-            retry aria2c -s16 -x16 -k1M "$MIRROR/build-tools.tar.gz" -o "${TC_ROOT}/build-tools.tar.gz"
+            retry aria2c -s16 -x16 -k1M -d "$TC_ROOT" -o build-tools.tar.gz "$MIRROR/build-tools.tar.gz"
             tar -xzf "${TC_ROOT}/build-tools.tar.gz" -C "$BT_DIR"
             rm -f "${TC_ROOT}/build-tools.tar.gz"
           else
