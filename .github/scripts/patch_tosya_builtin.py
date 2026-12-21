@@ -13,7 +13,7 @@ from pathlib import Path
 LOAD_SH = """#!/system/bin/sh
 # Shared kernel status check for post-fs-data.sh, service.sh, and action.sh.
 # Built-in kernel mode: .ko loading is disabled. Active state is probed via
-# Generic Netlink v10 ('tosya-sync ping').
+# Generic Netlink ('tosya-sync ping').
 tosya_load() {
   _moddir="$1"
   _ctl="$_moddir/bin/tosya-sync"
@@ -38,7 +38,7 @@ tosya_load() {
     return 1
   fi
 
-  echo "[load] built-in tosya netlink v10 not detected (.ko loading disabled, ping exit=$_prc)"
+  echo "[load] built-in tosya netlink not detected (.ko loading disabled, ping exit=$_prc)"
   return 1
 }
 """
@@ -101,47 +101,90 @@ def patch_customize_sh(text: str) -> str:
         count=1,
     )
 
-    ping_pattern = re.compile(
+    new_ping_pattern = re.compile(
+        r'_live=/data/adb/modules/tosya\nif \[ -f "\$_live/ko/tosya\.ko" \] \|\| \[ "\$_ping_rc" -eq 0 \] \|\| \[ "\$_ping_rc" -eq 3 \]; then.*?^fi\s*$',
+        re.DOTALL | re.MULTILINE,
+    )
+    old_ping_pattern = re.compile(
         r'elif \[ "\$_ping_rc" -eq 0 \]; then.*?^fi\s*$',
         re.DOTALL | re.MULTILINE,
     )
-    if not ping_pattern.search(text):
+    if new_ping_pattern.search(text):
+        text = new_ping_pattern.sub(
+            '_live=/data/adb/modules/tosya\n'
+            'if [ "$_ping_rc" -eq 0 ] || [ "$_ping_rc" -eq 3 ]; then\n'
+            '  # The manager can activate a staged directory without restarting the kernel.\n'
+            '  if ! cat /proc/sys/kernel/random/boot_id > "$MODPATH/state/boot-id" || [ ! -s "$MODPATH/state/boot-id" ]; then\n'
+            '    abort "! Cannot record kernel boot ID"\n'
+            '  fi\n'
+            '  if [ "$_mgr" = KernelSU ] && [ "$_ping_rc" -eq 0 ] &&\n'
+            '     [ ! -e "$_live/state/previous-sync" ] && [ ! -e "$_live/state/previous-sync.pending" ] &&\n'
+            '     prepare_sync_update; then\n'
+            '    MODULE_HOT_INSTALL_REQUEST=true\n'
+            '    MODULE_HOT_RUN_SCRIPT=start-sync.sh\n'
+            '    ui_print "- Built-in tosya active; requesting a hot update of the sync daemon."\n'
+            '  else\n'
+            '    MODULE_HOT_INSTALL_REQUEST=false\n'
+            '    echo unavailable > "$MODPATH/state/previous-sync.pending" || abort "! Cannot defer update"\n'
+            '    ui_print "! Built-in tosya ABI mismatch or sync handoff unavailable. A full reboot is required."\n'
+            '  fi\n'
+            'else\n'
+            '  if [ "$_mgr" = KernelSU ] && [ "${KSU_HAS_HOT_INSTALL:-}" = true ]; then\n'
+            '    MODULE_HOT_INSTALL_REQUEST=true\n'
+            '  fi\n'
+            '  ui_print "! Built-in tosya netlink interface did not respond to ping."\n'
+            '  ui_print "! Ensure your kernel has Tosya built in (.ko loading is disabled in this module)."\n'
+            'fi\n',
+            text,
+            count=1,
+        )
+    elif old_ping_pattern.search(text):
+        text = old_ping_pattern.sub(
+            'elif [ "$_ping_rc" -eq 0 ]; then\n'
+            '  if [ "$_mgr" = "KernelSU" ]; then\n'
+            '    if prepare_sync_update; then\n'
+            '      MODULE_HOT_INSTALL_REQUEST=true\n'
+            '      MODULE_HOT_RUN_SCRIPT=start-sync.sh\n'
+            '      ui_print "- Built-in tosya active; requesting a hot update of the sync daemon."\n'
+            '    else\n'
+            '      ui_print "! Hot update unavailable. Please REBOOT to use the new sync daemon."\n'
+            '    fi\n'
+            '  else\n'
+            '    ui_print "- Built-in tosya is active. Reboot to start the updated sync daemon."\n'
+            '  fi\n'
+            'elif [ "$_ping_rc" -eq 3 ]; then\n'
+            '  ui_print "! Built-in tosya in kernel has a mismatched netlink ABI with this tosya-sync binary."\n'
+            '  ui_print "! Update your kernel or flash a matching Tosya userspace version."\n'
+            'else\n'
+            '  if [ "$_mgr" = "KernelSU" ]; then\n'
+            '    MODULE_HOT_INSTALL_REQUEST=true\n'
+            '  fi\n'
+            '  ui_print "! Built-in tosya netlink interface did not respond to ping."\n'
+            '  ui_print "! Ensure your kernel has Tosya built in (.ko loading is disabled in this module)."\n'
+            'fi\n',
+            text,
+            count=1,
+        )
+    else:
         raise RuntimeError("Could not locate post-ping branches in customize.sh")
-    text = ping_pattern.sub(
-        'elif [ "$_ping_rc" -eq 0 ]; then\n'
-        '  if [ "$_mgr" = "KernelSU" ]; then\n'
-        '    if prepare_sync_update; then\n'
-        '      MODULE_HOT_INSTALL_REQUEST=true\n'
-        '      MODULE_HOT_RUN_SCRIPT=start-sync.sh\n'
-        '      ui_print "- Built-in tosya active; requesting a hot update of the sync daemon."\n'
-        '    else\n'
-        '      ui_print "! Hot update unavailable. Please REBOOT to use the new sync daemon."\n'
-        '    fi\n'
-        '  else\n'
-        '    ui_print "- Built-in tosya is active. Reboot to start the updated sync daemon."\n'
-        '  fi\n'
-        'elif [ "$_ping_rc" -eq 3 ]; then\n'
-        '  ui_print "! Built-in tosya in kernel has a mismatched netlink ABI with this tosya-sync binary."\n'
-        '  ui_print "! Update your kernel or flash a matching Tosya userspace version."\n'
-        'else\n'
-        '  if [ "$_mgr" = "KernelSU" ]; then\n'
-        '    MODULE_HOT_INSTALL_REQUEST=true\n'
-        '  fi\n'
-        '  ui_print "! Built-in tosya netlink interface did not respond to ping."\n'
-        '  ui_print "! Ensure your kernel has Tosya built in (.ko loading is disabled in this module)."\n'
-        'fi\n',
-        text,
-        count=1,
-    )
     return text
 
 
 def patch_action_sh(text: str) -> str:
-    old = 'echo "[FAIL] Module load failed; recent kernel log:"'
-    new = 'echo "[FAIL] Built-in tosya not active (.ko loading disabled); recent kernel log:"'
-    if old not in text:
-        raise RuntimeError("Anchor not found in action.sh")
-    return text.replace(old, new, 1)
+    replacements = [
+        (
+            'echo "[FAIL] Module load failed; recent kernel log:"',
+            'echo "[FAIL] Built-in tosya not active (.ko loading disabled); recent kernel log:"',
+        ),
+        (
+            'echo "[sync] kernel module unavailable, full reboot required"',
+            'echo "[sync] built-in tosya unavailable (.ko loading disabled), full reboot required"',
+        ),
+    ]
+    for old, new in replacements:
+        if old in text:
+            return text.replace(old, new, 1)
+    return text
 
 
 def output_zip_name(src: Path) -> Path:
@@ -182,7 +225,9 @@ def patch_zip(src_zip: Path) -> Path:
             elif fn == "customize.sh":
                 data = patch_customize_sh(data.decode("utf-8")).encode("utf-8")
             elif fn == "post-fs-data.sh":
-                data = POST_FS_DATA_SH.encode("utf-8")
+                pfd_text = data.decode("utf-8")
+                if "previous-sync.pending" not in pfd_text:
+                    data = POST_FS_DATA_SH.encode("utf-8")
             elif fn == "action.sh":
                 data = patch_action_sh(data.decode("utf-8")).encode("utf-8")
 
