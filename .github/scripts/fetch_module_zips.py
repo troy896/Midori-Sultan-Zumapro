@@ -275,16 +275,20 @@ def main() -> int:
             token=token,
         )
     if args.include_tosya:
-        fetch_module(
-            label="Tosya",
-            repo="Rouyashiki/Tosya",
-            branch="main",
-            sha=args.tosya_sha,
-            art_pattern=r"^(Tosya-.*-all-kmi-arm64|tosya-module-)",
-            asset_pattern=r"^Tosya-.*-all-kmi-arm64\.zip$",
-            out_dir=out_dir,
-            token=token,
-        )
+        # Tosya v0.8.0+ enforces Viola dual-side auth against signed .ko manifests;
+        # pin to our pre-Viola Netlink v11 built-in companion zip from build-40.
+        url = "https://github.com/troy896/Midori-Sultan-Zumapro/releases/download/build-40/Tosya-v0.7.0-10214-builtin-arm64.zip"
+        raw = download_bytes(url)
+        if raw:
+            unwrapped = unwrap_and_validate_zip(raw, "Tosya-v0.7.0-10214-builtin-arm64.zip")
+            if unwrapped:
+                fn, data = unwrapped
+                (out_dir / fn).write_bytes(data)
+                print(f"[+] Bundled Tosya: {fn} ({len(data)} bytes, Release build-40 pre-Viola ABI v11)")
+            else:
+                print("::warning::Downloaded Tosya built-in zip failed validation")
+        else:
+            print("::warning::Could not fetch Tosya built-in zip from build-40")
     if args.include_krizygisk:
         fetch_module(
             label="KriZygisk",

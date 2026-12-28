@@ -11,15 +11,6 @@ on:
           - self-hosted
           - ubuntu-24.04
         default: 'self-hosted'
-      ksu_variant:
-        description: 'KernelSU Variant'
-        required: true
-        type: choice
-        options:
-          - MidoriSU-XX
-          - KernelSU-Next
-          - all
-        default: 'MidoriSU-XX'
       hook_mode:
         description: 'MidoriSU-XX Hook Mode'
         required: true
@@ -62,7 +53,7 @@ on:
         type: boolean
         default: true
       use_rkpvb:
-        description: 'Enable RKP Boot State Green (rkpvb, MidoriSU-XX only)'
+        description: 'Enable RKP Boot State Green (rkpvb)'
         required: false
         type: boolean
         default: true
@@ -82,14 +73,6 @@ on:
         required: false
         type: string
         default: 'ubuntu-24.04'
-      ksu_variant:
-        required: false
-        type: string
-        default: 'MidoriSU-XX'
-      variants_json:
-        required: false
-        type: string
-        default: ''
       hook_mode:
         required: false
         type: string
@@ -158,28 +141,6 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  resolve_matrix:
-    name: Resolve build matrix
-    runs-on: ubuntu-24.04
-    outputs:
-      variants: ${{ steps.resolve.outputs.variants }}
-    steps:
-      - name: Select KSU variants
-        id: resolve
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_call" ] && [ -n '${{ inputs.variants_json }}' ]; then
-            variants='${{ inputs.variants_json }}'
-          elif [ "${{ github.event_name }}" = "push" ]; then
-            variants='["MidoriSU-XX"]'
-          else
-            case "${{ inputs.ksu_variant || 'MidoriSU-XX' }}" in
-              KernelSU-Next) variants='["KernelSU-Next"]' ;;
-              all)           variants='["MidoriSU-XX","KernelSU-Next"]' ;;
-              MidoriSU-XX|*) variants='["MidoriSU-XX"]' ;;
-            esac
-          fi
-          echo "variants=$variants" >> "$GITHUB_OUTPUT"
-
   sync_susfs:
     if: github.event_name == 'workflow_dispatch' && inputs.sync_susfs && inputs.use_susfs && !inputs.susfs_commit
     permissions:
@@ -187,20 +148,16 @@ jobs:
     uses: ./.github/workflows/sync-susfs.yml
 
   build:
-    name: Build komodo (${{ matrix.variant }})
-    needs: [prepare_ccache, sync_susfs, resolve_matrix]
-    if: always() && !cancelled() && (needs.prepare_ccache.result == 'success' || needs.prepare_ccache.result == 'skipped') && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.resolve_matrix.result == 'success' && needs.resolve_matrix.outputs.variants != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: ${{ fromJson(needs.resolve_matrix.outputs.variants) }}
+    name: Build komodo (MidoriSU-XX)
+    needs: [prepare_ccache, sync_susfs]
+    if: always() && !cancelled() && (needs.prepare_ccache.result == 'success' || needs.prepare_ccache.result == 'skipped') && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped')
     runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     permissions:
       contents: write
     env:
       CLANG_VERSION: r536225
       CCACHE_DIR: ${{ (inputs.runner || 'ubuntu-24.04') == 'self-hosted' && '/g/runner-cache/ccache' || format('{0}/.ccache', github.workspace) }}
-      KSU_VARIANT: ${{ matrix.variant }}
+      KSU_VARIANT: MidoriSU-XX
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
       NOMOUNT_BRANCH: ${{ inputs.nomount_branch || 'master' }}
       KSU_DEBUG: ${{ inputs.ksu_debug }}
@@ -255,9 +212,9 @@ jobs:
         uses: ./kernel/.github/actions/restore-cache-retry
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-MidoriSU-XX-${{ github.sha }}
           restore-keys: |
-            ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-
+            ccache-zumapro-${{ env.CLANG_VERSION }}-MidoriSU-XX-
 
       - name: Setup Ccache Wrappers
         run: |
@@ -316,7 +273,7 @@ jobs:
       - name: Setup KSU Variant, SUSFS & otg_host_shim
         working-directory: kernel
         env:
-          VARIANT: ${{ matrix.variant }}
+          VARIANT: MidoriSU-XX
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/setup_ksu_variant.sh
 
@@ -351,8 +308,8 @@ jobs:
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
 
-      - name: Setup rkpvb (MidoriSU-XX only)
-        if: matrix.variant == 'MidoriSU-XX' && env.USE_RKPVB == 'true'
+      - name: Setup rkpvb
+        if: env.USE_RKPVB == 'true'
         working-directory: kernel
         run: |
           patch -p1 --fuzz=0 < .github/patches/rkpvb.patch
@@ -364,7 +321,7 @@ jobs:
         run: |
           sed -i 's/ -dirty//g' scripts/setlocalversion || true
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 zumapro_defconfig
-          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.HOOK_MODE }}" = "manual" ]; then
+          if [ "${{ env.HOOK_MODE }}" = "manual" ]; then
             ./scripts/config --file out/.config -d KSU_HACK_ARM64_BRANCH_LINK -d KSU_KPROBES_KSUD
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
@@ -372,7 +329,7 @@ jobs:
             ./scripts/config --file out/.config -e KSU_DEBUG
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.USE_SUSFS }}" = "false" ]; then
+          if [ "${{ env.USE_SUSFS }}" = "false" ]; then
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
@@ -394,7 +351,7 @@ jobs:
             grep -q "^CONFIG_TOSYA=y$" out/.config || { echo "::error::Missing CONFIG_TOSYA=y in out/.config"; exit 1; }
             grep -q "^CONFIG_KALLSYMS_ALL=y$" out/.config || { echo "::error::Missing CONFIG_KALLSYMS_ALL=y in out/.config"; exit 1; }
           fi
-          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.USE_RKPVB }}" = "true" ]; then
+          if [ "${{ env.USE_RKPVB }}" = "true" ]; then
             grep -q "^CONFIG_RKPVB=y$" out/.config || { echo "::error::Missing CONFIG_RKPVB=y in out/.config"; exit 1; }
             grep -q "^CONFIG_HAVE_HW_BREAKPOINT=y$" out/.config || { echo "::error::Missing CONFIG_HAVE_HW_BREAKPOINT=y in out/.config"; exit 1; }
           fi
@@ -404,11 +361,8 @@ jobs:
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
           fi
-          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
+          if [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
             grep -q "^CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y$" out/.config || { echo "::error::Missing CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y"; exit 1; }
-          fi
-          if [ "${{ matrix.variant }}" = "KernelSU-Next" ]; then
-            ! grep -q "^CONFIG_KPROBES=y$" out/.config || { echo "::error::CONFIG_KPROBES=y must remain disabled for Sultan otg_host_shim"; exit 1; }
           fi
 
       - name: Build Kernel (Image.lz4 & dtbs)
@@ -418,7 +372,7 @@ jobs:
           ls -lh out/arch/arm64/boot/Image.lz4 out/google-devices/zumapro/dts/*.dtb
 
       - name: Package AnyKernel3 Zip (Ante0 sultan-17-zumapro)
-        run: bash kernel/.github/scripts/package_anykernel.sh "${{ matrix.variant }}"
+        run: bash kernel/.github/scripts/package_anykernel.sh "MidoriSU-XX"
 
       - name: Fetch Companion Modules & Manager APK
         env:
@@ -439,7 +393,7 @@ jobs:
           if [ "${USE_TOSYA}" = "true" ]; then
             args+=(--include-tosya --tosya-sha "${TOSYA_SHA:-}")
           fi
-          if [ "${{ matrix.variant }}" = "MidoriSU-XX" ] && [ "${USE_RKPVB}" = "true" ]; then
+          if [ "${USE_RKPVB}" = "true" ]; then
             args+=(--include-rkpscope)
           fi
           python3 kernel/.github/scripts/fetch_module_zips.py "${args[@]}"
@@ -448,7 +402,11 @@ jobs:
       - name: Patch Tosya Module for Built-in Kernel
         if: env.USE_TOSYA == 'true'
         run: |
-          python3 kernel/.github/scripts/patch_tosya_builtin.py modules
+          if ls modules/Tosya-*-all-kmi-*.zip modules/tosya-module-*.zip >/dev/null 2>&1; then
+            python3 kernel/.github/scripts/patch_tosya_builtin.py modules
+          else
+            echo "[+] Tosya companion zip is already built-in; skipping patch_tosya_builtin.py."
+          fi
           ls -lh modules/
 
       - name: Save Ccache
@@ -456,12 +414,12 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .ccache
-          key: ccache-zumapro-${{ env.CLANG_VERSION }}-${{ matrix.variant }}-${{ github.sha }}
+          key: ccache-zumapro-${{ env.CLANG_VERSION }}-MidoriSU-XX-${{ github.sha }}
 
       - name: Upload Kernel & Module Zips
         uses: actions/upload-artifact@v7
         with:
-          name: Midori-Cashiris-Zumapro-${{ matrix.variant }}
+          name: Midori-Cashiris-Zumapro-MidoriSU-XX
           path: |
             ${{ env.ZIP_NAME }}
             modules/*.zip
@@ -500,6 +458,6 @@ jobs:
             - Base: `Trijal08/anaconda_kernel_google_tensynos` (Linux `6.1.194`) + `Ante0` Stock A17 `CP4A` fixes
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
-            - Variants: `MidoriSU-XX`, `KernelSU-Next`
+            - Variant: `MidoriSU-XX`
             - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `Tosya (built-in)`, `rkpvb (MidoriSU-XX)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
             - Companion modules (Tosya built-in, RKP-Scope, KriZygisk, NoMount, VPNHide Next, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.

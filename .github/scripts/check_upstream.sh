@@ -3,7 +3,6 @@ set -euo pipefail
 
 RELEASE_TAG="${RELEASE_TAG:-Nightly}"
 FORCE_BUILD="${FORCE_BUILD:-false}"
-INCLUDE_KSU_NEXT="${INCLUDE_KSU_NEXT:-false}"
 
 github_commit_info() {
   local repo="$1"
@@ -46,25 +45,12 @@ if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
   fi
 fi
 
-OLD_KSU_NEXT=""
-OLD_ANTE0_PATCHES=""
-if [ -s "$OLD_JSON" ]; then
-  OLD_KSU_NEXT="$(jq -r '.ksu_next // ""' "$OLD_JSON")"
-  OLD_ANTE0_PATCHES="$(jq -r '.ante0_patches // ""' "$OLD_JSON")"
-fi
 
 NEW_SOURCE="$(git rev-parse HEAD)"
 SOURCE_MSG="$(git log -1 --pretty=%s)"
 
 IFS=$'\t' read -r NEW_REXXSU REXXSU_MSG < <(github_commit_info "RexxSU/KernelSU" "rebase" "kernel")
 IFS=$'\t' read -r NEW_MIDORI_KSU MIDORI_KSU_MSG < <(github_commit_info "midori01/KernelSU" "xx")
-if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
-  IFS=$'\t' read -r NEW_KSU_NEXT KSU_NEXT_MSG < <(github_commit_info "KernelSU-Next/KernelSU-Next" "dev" "kernel")
-  IFS=$'\t' read -r NEW_ANTE0_PATCHES ANTE0_PATCHES_MSG < <(github_commit_info "Ante0/kernel_patches" "main" "next")
-else
-  NEW_KSU_NEXT="${OLD_KSU_NEXT}"
-  NEW_ANTE0_PATCHES="${OLD_ANTE0_PATCHES}"
-fi
 IFS=$'\t' read -r NEW_SUSFS SUSFS_MSG < <(gitlab_commit_info "simonpunk/susfs4ksu" "gki-android14-6.1")
 IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "master" "kernel")
 IFS=$'\t' read -r NEW_VPNHIDE VPNHIDE_MSG < <(github_commit_info "soranerai/vpnhide_next_backend" "main")
@@ -75,16 +61,13 @@ NIGHTLY_JSON="$(jq -cn \
   --arg source "$NEW_SOURCE" \
   --arg rexxsu "$NEW_REXXSU" \
   --arg midori_ksu "$NEW_MIDORI_KSU" \
-  --arg ksu_next "$NEW_KSU_NEXT" \
   --arg susfs "$NEW_SUSFS" \
   --arg nomount "$NEW_NOMOUNT" \
   --arg vpnhide_next "$NEW_VPNHIDE" \
   --arg fgetpriority "$NEW_FGETPRIORITY" \
-  --arg ante0_patches "$NEW_ANTE0_PATCHES" \
   --arg otg_shim "$NEW_OTG_SHIM" \
-  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, ksu_next:$ksu_next, susfs:$susfs, nomount:$nomount, vpnhide_next:$vpnhide_next, fgetpriority:$fgetpriority, ante0_patches:$ante0_patches, otg_shim:$otg_shim}')"
+  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, susfs:$susfs, nomount:$nomount, vpnhide_next:$vpnhide_next, fgetpriority:$fgetpriority, otg_shim:$otg_shim}')"
 
-BUILD_VARIANTS=()
 SUSFS_CHANGED="false"
 
 add_note() {
@@ -98,15 +81,13 @@ add_note() {
 EOF
 }
 
+SHOULD_BUILD="false"
 add_shared_variants() {
-  BUILD_VARIANTS+=("MidoriSU-XX")
-  if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
-    BUILD_VARIANTS+=("KernelSU-Next")
-  fi
+  SHOULD_BUILD="true"
 }
 
 if [ "$FORCE_BUILD" = "true" ] || [ ! -s "$OLD_JSON" ]; then
-  echo "[+] First run or force_build=true: scheduling MidoriSU-XX (include_ksu_next=${INCLUDE_KSU_NEXT})."
+  echo "[+] First run or force_build=true: scheduling MidoriSU-XX."
   add_shared_variants
   if [ ! -s "$OLD_JSON" ]; then
     SUSFS_CHANGED="true"
@@ -148,39 +129,23 @@ else
     add_note "otg_host_shim" "$NEW_OTG_SHIM" "$OTG_SHIM_MSG"
   fi
   if [ "$OLD_REXXSU" != "$NEW_REXXSU" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX")
+    SHOULD_BUILD="true"
     add_note "RexxSU/KernelSU" "$NEW_REXXSU" "$REXXSU_MSG"
   fi
   if [ "$OLD_MIDORI_KSU" != "$NEW_MIDORI_KSU" ]; then
-    BUILD_VARIANTS+=("MidoriSU-XX")
+    SHOULD_BUILD="true"
     add_note "MidoriSU-XX" "$NEW_MIDORI_KSU" "$MIDORI_KSU_MSG"
-  fi
-  if [ "$INCLUDE_KSU_NEXT" = "true" ]; then
-    if [ "$OLD_KSU_NEXT" != "$NEW_KSU_NEXT" ]; then
-      BUILD_VARIANTS+=("KernelSU-Next")
-      add_note "KernelSU-Next" "$NEW_KSU_NEXT" "$KSU_NEXT_MSG"
-    fi
-    if [ "$OLD_ANTE0_PATCHES" != "$NEW_ANTE0_PATCHES" ]; then
-      BUILD_VARIANTS+=("KernelSU-Next")
-      add_note "Ante0 Kernel Patches (next)" "$NEW_ANTE0_PATCHES" "$ANTE0_PATCHES_MSG"
-    fi
   fi
 fi
 
-if [ "${#BUILD_VARIANTS[@]}" -eq 0 ]; then
-  VARIANTS_JSON='[]'
-  MATRIX_JSON='{"include":[]}'
-  echo "[+] No upstream changes detected."
+if [ "$SHOULD_BUILD" = "true" ]; then
+  echo "[+] Upstream changes detected; scheduling MidoriSU-XX build."
 else
-  mapfile -t UNIQUE_VARIANTS < <(printf '%s\n' "${BUILD_VARIANTS[@]}" | sort -u)
-  VARIANTS_JSON="$(printf '%s\n' "${UNIQUE_VARIANTS[@]}" | jq -R . | jq -cs .)"
-  MATRIX_JSON="$(jq -cn --argjson v "$VARIANTS_JSON" '{"include": ($v | map({"variant": .}))}')"
-  echo "[+] Variants to build: ${UNIQUE_VARIANTS[*]}"
+  echo "[+] No upstream changes detected."
 fi
 
 {
-  echo "variants=$VARIANTS_JSON"
-  echo "matrix=$MATRIX_JSON"
+  echo "should_build=$SHOULD_BUILD"
   echo "susfs_changed=$SUSFS_CHANGED"
   echo "nightly_json=$NIGHTLY_JSON"
   echo "release_tag=$RELEASE_TAG"

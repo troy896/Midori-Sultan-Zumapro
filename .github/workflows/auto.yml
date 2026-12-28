@@ -8,11 +8,6 @@ on:
         required: false
         type: boolean
         default: false
-      include_ksu_next:
-        description: 'Also check and build KernelSU-Next variant'
-        required: false
-        type: boolean
-        default: false
       release_tag:
         description: 'Target release tag for nightly.json tracking'
         required: false
@@ -26,8 +21,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      variants: ${{ steps.check.outputs.variants }}
-      matrix: ${{ steps.check.outputs.matrix }}
+      should_build: ${{ steps.check.outputs.should_build }}
       susfs_changed: ${{ steps.check.outputs.susfs_changed }}
       nightly_json: ${{ steps.check.outputs.nightly_json }}
       release_tag: ${{ steps.check.outputs.release_tag }}
@@ -44,7 +38,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag || 'Nightly' }}
           FORCE_BUILD: ${{ inputs.force_build }}
-          INCLUDE_KSU_NEXT: ${{ inputs.include_ksu_next }}
         run: bash .github/scripts/check_upstream.sh
 
   sync_susfs:
@@ -56,10 +49,9 @@ jobs:
 
   build:
     needs: [check, sync_susfs]
-    if: always() && !cancelled() && needs.check.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.check.outputs.variants != '[]'
+    if: always() && !cancelled() && needs.check.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.check.outputs.should_build == 'true'
     uses: ./.github/workflows/build.yml
     with:
-      variants_json: ${{ needs.check.outputs.variants }}
       publish_release: false
 
   release:
