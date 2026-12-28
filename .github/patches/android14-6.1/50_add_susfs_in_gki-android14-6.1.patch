@@ -1,9 +1,9 @@
 From: github-actions <actions@github.com>
-Date: Fri, 18 Dec 2026 20:58:04 +0000
+Date: Mon, 28 Dec 2026 18:32:33 +0000
 Subject: [PATCH] SUSFS inline hooks for Midori-Sultan-Zumapro
-X-Kernel-Target-Commit: a9b61f4493a9fb7212151fbf441259c296a40b1a
+X-Kernel-Target-Commit: d5331cfb489918749a89b4f4c5081db8f2dcf604
 X-SUSFS-Source-Ref: gki-android14-6.1
-X-SUSFS-Source-Commit: a660a45bb3c41394d62a91b505e003f0ee6c59f5
+X-SUSFS-Source-Commit: 8e40074a7961d44c71500c46957352da448a2030
 
 ---
  drivers/input/input.c          |  11 +-
@@ -3400,7 +3400,7 @@ index 2c48f83..3305aa6 100644
  	LSM_HOOK_INIT(secctx_to_secid, selinux_secctx_to_secid),
  	LSM_HOOK_INIT(release_secctx, selinux_release_secctx),
 diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
-index a5094b5..4cafb93 100644
+index a5094b5..66fca3a 100644
 --- a/security/selinux/selinuxfs.c
 +++ b/security/selinux/selinuxfs.c
 @@ -46,6 +46,21 @@
@@ -3431,9 +3431,8 @@ index a5094b5..4cafb93 100644
  
 +#ifdef CONFIG_KSU_SUSFS
 +	if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running)) {
-+		void *data = fake_status;
-+		if (data) {
-+			filp->private_data = data;
++		if (READ_ONCE(fake_status)) {
++			WRITE_ONCE(filp->private_data, fake_status);
 +			return 0;
 +		}
 +	}
@@ -3446,10 +3445,11 @@ index a5094b5..4cafb93 100644
  
 +#ifdef CONFIG_KSU_SUSFS
 +	if (static_branch_unlikely(&fake_status_initialize_key)) {
-+		if (!fake_status)
++		if (!READ_ONCE(fake_status))
 +			initialize_fake_status();
 +	}
 +#endif // #ifdef CONFIG_KSU_SUSFS
++
  	return 0;
  }
  
