@@ -2,10 +2,21 @@
 set -euo pipefail
 
 KERNEL_DIR="${KERNEL_DIR:-$(pwd)}"
-TOSYA_REF="${TOSYA_REF:-0b00ad7b411918aecd6f44334cfbdc8bf3f96e57}"
+TOSYA_REF="${TOSYA_REF:-main}"
+VIOLA_CONTEXT_DIR="${VIOLA_CONTEXT_DIR:-}"
+VIOLA_KMI_ID="${VIOLA_KMI_ID:-5}"
+
+if [ -z "$VIOLA_CONTEXT_DIR" ] || \
+   [ ! -s "$VIOLA_CONTEXT_DIR/viola_build.h" ] || \
+   [ ! -s "$VIOLA_CONTEXT_DIR/viola_loader.h" ]; then
+  echo "::error::VIOLA_CONTEXT_DIR must point to a directory containing viola_build.h and viola_loader.h" >&2
+  exit 1
+fi
+
+VIOLA_CONTEXT_DIR="$(cd "$VIOLA_CONTEXT_DIR" && pwd)"
 cd "$KERNEL_DIR"
 
-echo "[+] Fetching Rouyashiki/Tosya (${TOSYA_REF:0:9}, pre-Viola ABI v11)..."
+echo "[+] Fetching Rouyashiki/Tosya (${TOSYA_REF})..."
 rm -rf Tosya
 mkdir -p Tosya
 git -C Tosya init -q
@@ -26,8 +37,18 @@ if [ -n "${GITHUB_ENV:-}" ]; then
   echo "TOSYA_SHA=$(git -C Tosya rev-parse HEAD)" >> "$GITHUB_ENV"
 fi
 
-echo "[+] Adapting Tosya/src for built-in kernel build (no CONFIG_KPROBES / CONFIG_MODULES / MODULE)..."
-python3 - <<'PYEOF'
+echo "[+] Installing Viola build context into Tosya/build/viola/..."
+mkdir -p Tosya/build/viola
+cp -f "$VIOLA_CONTEXT_DIR/viola_build.h" "$VIOLA_CONTEXT_DIR/viola_loader.h" Tosya/build/viola/
+for extra in context.json publisher.pgp; do
+  if [ -f "$VIOLA_CONTEXT_DIR/$extra" ]; then
+    cp -f "$VIOLA_CONTEXT_DIR/$extra" Tosya/build/viola/
+  fi
+done
+
+echo "[+] Adapting Tosya/src for built-in kernel build with Viola (no CONFIG_KPROBES / CONFIG_MODULES / MODULE)..."
+VIOLA_KMI_ID="$VIOLA_KMI_ID" python3 - <<'PYEOF'
+import os
 import re
 from pathlib import Path
 
@@ -37,8 +58,22 @@ def replace_exact(path: Path, old: str, new: str) -> None:
         raise SystemExit(f"Anchor not found in {path}: {old!r}")
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-# 1. main.c: guard THIS_MODULE list_del/kobject_del and use late_initcall when built-in
+def replace_exact_count(path: Path, old: str, new: str, expected: int) -> None:
+    text = path.read_text(encoding="utf-8")
+    count = text.count(old)
+    if count != expected:
+        raise SystemExit(f"Expected {expected} occurrences in {path}, found {count}: {old!r}")
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+kmi_id = int(os.environ.get("VIOLA_KMI_ID", "5"))
+
+# 1. main.c: guard Viola ELF note, THIS_MODULE list_del/kobject_del, rename netlink_*, use late_initcall
 main_c = Path("Tosya/src/main.c")
+replace_exact(
+    main_c,
+    "#ifndef TOSYA_QEMU_UNAUTH_TEST\n#include <viola.h>\n#include <viola_identity.h>\n\nVIOLA_EMBED_IDENTITY(VIOLA_ROLE_KO, VIOLA_ABI_ARM64, VIOLA_BUILD_KMI);\n#endif",
+    "#if !defined(TOSYA_QEMU_UNAUTH_TEST) && defined(MODULE)\n#include <viola.h>\n#include <viola_identity.h>\n\nVIOLA_EMBED_IDENTITY(VIOLA_ROLE_KO, VIOLA_ABI_ARM64, VIOLA_BUILD_KMI);\n#endif",
+)
 replace_exact(main_c, "\tnetlink_init();", "\ttosya_netlink_init();")
 replace_exact(
     main_c,
@@ -63,7 +98,198 @@ main_text = (
 )
 main_c.write_text(main_text, encoding="utf-8")
 
-# 2. conflict.c: guard module list/notifier under CONFIG_MODULES (monolithic Sultan has !CONFIG_MODULES)
+# 2. auth.c: adapt Viola kernel-side verification for built-in late_initcall execution
+auth_c = Path("Tosya/src/auth.c")
+replace_exact(
+    auth_c,
+    """static const struct {
+\tu32 namesz, descsz, type;
+\tchar name[8];
+\tstruct {
+\t\tu8 magic[8];
+\t\tu8 sha512[64];
+\t} descriptor;
+} __packed g_loader_note
+\t__attribute__((section(".note.viola.loader"), used, aligned(4))) = {
+\t\t6,
+\t\t72,
+\t\t2,
+\t\t{ 'V', 'I', 'O', 'L', 'A', 0, 0, 0 },
+\t\t{ { 'V', 'I', 'O', 'L', 'A', 'L', 'D', 'R' },
+\t\t  VIOLA_LOADER_SHA512_BYTES }
+\t};
+#define g_loader_hash g_loader_note.descriptor.sha512""",
+    """#ifdef MODULE
+static const struct {
+\tu32 namesz, descsz, type;
+\tchar name[8];
+\tstruct {
+\t\tu8 magic[8];
+\t\tu8 sha512[64];
+\t} descriptor;
+} __packed g_loader_note
+\t__attribute__((section(".note.viola.loader"), used, aligned(4))) = {
+\t\t6,
+\t\t72,
+\t\t2,
+\t\t{ 'V', 'I', 'O', 'L', 'A', 0, 0, 0 },
+\t\t{ { 'V', 'I', 'O', 'L', 'A', 'L', 'D', 'R' },
+\t\t  VIOLA_LOADER_SHA512_BYTES }
+\t};
+#define g_loader_hash g_loader_note.descriptor.sha512
+#else
+static const u8 g_loader_hash[VIOLA_DIGEST_SIZE] = VIOLA_LOADER_SHA512_BYTES;
+#endif""",
+)
+replace_exact(
+    auth_c,
+    "static bool g_auth_enabled;",
+    "static bool g_auth_enabled;\nstatic bool g_system_paths_pinned;",
+)
+# Call VFS helpers directly when built-in (avoid tosya_sym kCFI/LTO indirect calls)
+replace_exact_count(
+    auth_c,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\n",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\n",
+    5,
+)
+# Add lazy system-path pinning helper right before tosya_auth_catalog_ready()
+replace_exact(
+    auth_c,
+    "bool tosya_auth_catalog_ready(void)",
+    """static void tosya_auth_pin_system_paths_locked(void)
+{
+\tunsigned int i;
+\tbool any_file = false, any_root = false;
+\tint ret;
+
+\tfor (i = 0; i < ARRAY_SIZE(g_system_names); ++i) {
+\t\tstruct path *path = &g_system_paths[i];
+
+\t\tif (path->dentry) {
+\t\t\tany_file = true;
+\t\t\tcontinue;
+\t\t}
+\t\tret = kern_path(g_system_names[i], LOOKUP_FOLLOW, path);
+\t\tif (ret) {
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tif (!S_ISREG(d_inode(path->dentry)->i_mode) ||
+\t\t    !tosya_auth_readonly_path(path)) {
+\t\t\tpath_put(path);
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tany_file = true;
+\t}
+\tfor (i = 0; i < ARRAY_SIZE(g_system_root_names); ++i) {
+\t\tstruct path *path = &g_system_roots[i];
+
+\t\tif (path->dentry) {
+\t\t\tany_root = true;
+\t\t\tcontinue;
+\t\t}
+\t\tret = kern_path(g_system_root_names[i], LOOKUP_FOLLOW, path);
+\t\tif (ret) {
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tif (!S_ISDIR(d_inode(path->dentry)->i_mode) ||
+\t\t    !tosya_auth_readonly_path(path)) {
+\t\t\tpath_put(path);
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tany_root = true;
+\t}
+\tif (any_file && any_root)
+\t\tg_system_paths_pinned = true;
+}
+
+bool tosya_auth_catalog_ready(void)""",
+)
+# Lazily pin /system and /apex/com.android.runtime on catalog install when built-in
+replace_exact(
+    auth_c,
+    "\tif (!g_auth_enabled) {\n\t\tret = -ENODEV;\n\t\tgoto out;\n\t}\n\tif (!g_catalog_ready && (task_tgid(current) != g_loader_pid ||",
+    "\tif (!g_auth_enabled) {\n\t\tret = -ENODEV;\n\t\tgoto out;\n\t}\n#ifndef MODULE\n\tif (!g_system_paths_pinned)\n\t\ttosya_auth_pin_system_paths_locked();\n#endif\n\tif (!g_catalog_ready && g_loader_pid && (task_tgid(current) != g_loader_pid ||",
+)
+# Skip module-load-time caller & /system pinning checks during built-in late_initcall
+replace_exact(
+    auth_c,
+    "\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;",
+    "#ifdef MODULE\n\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;\n#endif",
+)
+replace_exact(
+    auth_c,
+    """\tfor (i = 0; i < ARRAY_SIZE(g_system_names); ++i) {
+\t\tstruct path *path = &g_system_paths[i];
+
+\t\tret = kern_path(g_system_names[i], LOOKUP_FOLLOW, path);
+\t\tif (ret) {
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tif (!S_ISREG(d_inode(path->dentry)->i_mode) ||
+\t\t    !tosya_auth_readonly_path(path)) {
+\t\t\tpath_put(path);
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t}
+\t}
+\tfor (i = 0; i < ARRAY_SIZE(g_system_root_names); ++i) {
+\t\tstruct path *path = &g_system_roots[i];
+
+\t\tret = kern_path(g_system_root_names[i], LOOKUP_FOLLOW, path);
+\t\tif (ret) {
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t\tcontinue;
+\t\t}
+\t\tif (!S_ISDIR(d_inode(path->dentry)->i_mode) ||
+\t\t    !tosya_auth_readonly_path(path)) {
+\t\t\tpath_put(path);
+\t\t\tmemset(path, 0, sizeof(*path));
+\t\t}
+\t}
+
+\tret = tosya_auth_check_loader_current(true);
+\tif (ret) {
+\t\tpr_err("tosya: Viola loader authentication failed (%d)\\n", ret);
+\t\tgoto fail;
+\t}
+\tg_loader_pid = get_task_pid(current, PIDTYPE_TGID);
+\tif (!g_loader_pid) {
+\t\tret = -ESRCH;
+\t\tgoto fail;
+\t}
+\tg_loader_mm = current->mm;
+\tmmgrab(g_loader_mm);""",
+    """#ifdef MODULE
+\ttosya_auth_pin_system_paths_locked();
+
+\tret = tosya_auth_check_loader_current(true);
+\tif (ret) {
+\t\tpr_err("tosya: Viola loader authentication failed (%d)\\n", ret);
+\t\tgoto fail;
+\t}
+\tg_loader_pid = get_task_pid(current, PIDTYPE_TGID);
+\tif (!g_loader_pid) {
+\t\tret = -ESRCH;
+\t\tgoto fail;
+\t}
+\tg_loader_mm = current->mm;
+\tmmgrab(g_loader_mm);
+#else
+\t(void)i;
+#endif""",
+)
+replace_exact(
+    auth_c,
+    "\tWRITE_ONCE(g_auth_enabled, false);\n\tsmp_store_release(&g_catalog_ready, false);",
+    "\tWRITE_ONCE(g_auth_enabled, false);\n\tsmp_store_release(&g_catalog_ready, false);\n\tg_system_paths_pinned = false;",
+)
+
+# 3. conflict.c: guard module list/notifier under CONFIG_MODULES (monolithic Sultan has !CONFIG_MODULES)
 conflict_c = Path("Tosya/src/conflict.c")
 if conflict_c.exists():
     replace_exact(
@@ -77,7 +303,7 @@ if conflict_c.exists():
         "void tosya_conflict_guard_exit(void)\n{\n\tif (!g_guard_registered)\n\t\treturn;\n\tunregister_module_notifier(&g_module_notifier);\n\tg_guard_registered = false;\n}\n#else\nbool tosya_conflict_blocked(void)\n{\n\treturn false;\n}\n\nint tosya_conflict_guard_acquire(void)\n{\n\treturn 0;\n}\n\nvoid tosya_conflict_guard_release(void)\n{\n}\n\nint tosya_conflict_guard_init(void)\n{\n\treturn 0;\n}\n\nvoid tosya_conflict_guard_exit(void)\n{\n}\n#endif",
     )
 
-# 3. patch.c: use direct kallsyms_* when built-in
+# 4. patch.c: use direct kallsyms_* when built-in
 patch_c = Path("Tosya/src/patch.c")
 replace_exact(
     patch_c,
@@ -96,7 +322,7 @@ if "ensure_kallsyms_resolved(void)" in patch_c.read_text(encoding="utf-8"):
         '\tif (!g_kallsyms_ready) {\n#ifndef MODULE\n\t\t(void)fn;\n\t\tg_kallsyms_lookup_name_addr = (unsigned long)kallsyms_lookup_name;\n\t\tg_kallsyms_lookup_size_addr = (unsigned long)kallsyms_lookup_size_offset;\n\t\tg_kallsyms_walk_addr = (unsigned long)kallsyms_on_each_symbol;\n\t\tsmp_store_release(&g_kallsyms_ready, true);\n\t\tmutex_unlock(&g_kallsyms_mutex);\n\t\treturn;\n#endif\n\t\tfn = lookup_exported("kallsyms_lookup_name");',
     )
 
-# 4. callsite.c: skip BL sites inside tosya_* functions when built-in,
+# 5. callsite.c: skip BL sites inside tosya_* functions when built-in,
 #    and skip unreadable text pages (e.g. pKVM HYPERVISOR_TEXT) in scan_range()
 callsite_c = Path("Tosya/src/callsite.c")
 replace_exact(
@@ -112,34 +338,20 @@ replace_exact(
 replace_exact(
     callsite_c,
     '\t\tif (!tosya_read((const void *)pc, st->chunk, bytes)) {\n\t\t\tpr_err("tosya: callsite text read failed at %#lx\\n",\n\t\t\t       pc);\n\t\t\treturn -EFAULT;\n\t\t}',
-    "\t\tif (!tosya_read((const void *)pc, st->chunk, bytes)) {\n\t\t\tskipped++;\n\t\t\tcontinue;\n\t\t}\n\t\treadable++;",
+    "\t\tif (!tosya_read((const void *)pc, st->chunk, bytes)) {\n\t\t\tskipped++;\n\t\t\tpc += bytes;\n\t\t\tcontinue;\n\t\t}\n\t\treadable++;",
 )
-cs_text = callsite_c.read_text(encoding="utf-8")
-old_cs_end = "\t\t\t\tst->hits[st->nhits].hook_idx = (u32)k;\n\t\t\t\tst->nhits++;\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\t}\n\treturn 0;\n}"
-if old_cs_end not in cs_text:
-    cs_pat = re.compile(r"(st->hits\[st->nhits\]\.hook_idx = \(u32\)k;\n\t\t\t\tst->nhits\+\+;\n\t\t\t\tbreak;\n\t\t\t\}\n\t\t\}\n\t\}\n)\treturn 0;\n\}")
-    m_cs = cs_pat.search(cs_text)
-    if not m_cs:
-        raise SystemExit("scan_range return anchor not found in Tosya/src/callsite.c")
-    cs_text = (
-        cs_text[:m_cs.end(1)]
-        + '\tif (readable == 0) {\n\t\tpr_err("tosya: callsite text read failed across %#lx-%#lx (%zu page(s))\\n",\n\t\t       start, end, skipped);\n\t\treturn -EFAULT;\n\t}\n\tif (skipped > 0)\n\t\tpr_info("tosya: skipped %zu unreadable text page(s) in %#lx-%#lx (e.g. pKVM hyp text)\\n",\n\t\t\tskipped, start, end);\n\treturn 0;\n}'
-        + cs_text[m_cs.end():]
-    )
-    callsite_c.write_text(cs_text, encoding="utf-8")
-else:
-    replace_exact(
-        callsite_c,
-        old_cs_end,
-        '\t\t\t\tst->hits[st->nhits].hook_idx = (u32)k;\n\t\t\t\tst->nhits++;\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\t}\n\tif (readable == 0) {\n\t\tpr_err("tosya: callsite text read failed across %#lx-%#lx (%zu page(s))\\n",\n\t\t       start, end, skipped);\n\t\treturn -EFAULT;\n\t}\n\tif (skipped > 0)\n\t\tpr_info("tosya: skipped %zu unreadable text page(s) in %#lx-%#lx (e.g. pKVM hyp text)\\n",\n\t\t\tskipped, start, end);\n\treturn 0;\n}',
-    )
+replace_exact(
+    callsite_c,
+    "\t\tpc += bytes;\n\t}\n\treturn 0;\n}",
+    '\t\tpc += bytes;\n\t}\n\tif (readable == 0) {\n\t\tpr_err("tosya: callsite text read failed across %#lx-%#lx (%zu page(s))\\n",\n\t\t       start, end, skipped);\n\t\treturn -EFAULT;\n\t}\n\tif (skipped > 0)\n\t\tpr_info("tosya: skipped %zu unreadable text page(s) in %#lx-%#lx (e.g. pKVM hyp text)\\n",\n\t\t\tskipped, start, end);\n\treturn 0;\n}',
+)
 replace_exact(
     callsite_c,
     "\t\t\t\tif (!(hook_mask & (1u << k)) ||\n\t\t\t\t    (dst != hooks[k].orig &&\n\t\t\t\t     (!st->cfi_jt[k] || dst != st->cfi_jt[k])))\n\t\t\t\t\tcontinue;",
     '\t\t\t\tif (!(hook_mask & (1u << k)) ||\n\t\t\t\t    (dst != hooks[k].orig &&\n\t\t\t\t     (!st->cfi_jt[k] || dst != st->cfi_jt[k])))\n\t\t\t\t\tcontinue;\n#ifndef MODULE\n\t\t\t\t{\n\t\t\t\t\tchar symbuf[KSYM_NAME_LEN];\n\t\t\t\t\tif (lookup_symbol_name(site, symbuf) == 0 &&\n\t\t\t\t\t    strncmp(symbuf, "tosya_", 6) == 0)\n\t\t\t\t\t\tcontinue;\n\t\t\t\t}\n#endif',
 )
 
-# 5. dir_guard.c: call original d_alloc_parallel via tosya_orig_d_alloc_parallel
+# 6. dir_guard.c: call original d_alloc_parallel via tosya_orig_d_alloc_parallel
 dir_guard_c = Path("Tosya/src/dir_guard.c")
 replace_exact(
     dir_guard_c,
@@ -152,7 +364,7 @@ replace_exact(
     "\td = tosya_call_orig_d_alloc_parallel(parent, masked, &wq);",
 )
 
-# 6. netlink.c & include/tosya.h: avoid duplicate netlink_init/netlink_exit with fingerprint/netlink.o
+# 7. netlink.c & include/tosya.h: avoid duplicate netlink_init/netlink_exit with fingerprint/netlink.o
 tosya_h = Path("Tosya/src/include/tosya.h")
 replace_exact(tosya_h, "int netlink_init(void);", "int tosya_netlink_init(void);")
 replace_exact(tosya_h, "void netlink_exit(void);", "void tosya_netlink_exit(void);")
@@ -161,7 +373,7 @@ netlink_c = Path("Tosya/src/netlink.c")
 replace_exact(netlink_c, "int netlink_init(void)", "int tosya_netlink_init(void)")
 replace_exact(netlink_c, "void netlink_exit(void)", "void tosya_netlink_exit(void)")
 
-# 7. Generate Tosya/src/Kbuild dynamically from upstream tosya-objs
+# 8. Generate Tosya/src/Kbuild dynamically from upstream tosya-objs
 mk_text = Path("Tosya/src/Makefile").read_text(encoding="utf-8")
 mk_joined = mk_text.replace("\\\n", " ")
 m = re.search(r"^tosya-objs\s*:=\s*(.+)$", mk_joined, flags=re.MULTILINE)
@@ -175,6 +387,9 @@ kbuild = (
     "obj-$(CONFIG_TOSYA) += tosya.o\n"
     f"tosya-y := {tosya_objs}\n"
     "\n"
+    "VIOLA_SHARED_DIR := $(srctree)/Tosya/shared/viola\n"
+    "VIOLA_BUILD_DIR := $(srctree)/Tosya/build/viola\n"
+    "\n"
     "targets += asm_offsets.s kmi_offsets.h\n"
     "\n"
     "$(obj)/hooks_asm.o: $(obj)/kmi_offsets.h\n"
@@ -185,25 +400,31 @@ kbuild = (
     "$(obj)/kmi_offsets.h: $(obj)/asm_offsets.s\n"
     "\t$(Q)sed -ne 's/.*->\\([A-Za-z0-9_]*\\) [$$#]*\\([0-9][0-9]*\\).*/#define \\1 \\2/p' $< > $@\n"
     "\n"
-    "ccflags-y += -I$(srctree)/$(src)/include -I$(srctree)/$(src)\n"
+    "ifneq ($(shell grep -A3 'sched_process_exit,' $(srctree)/include/trace/events/sched.h 2>/dev/null | grep -c 'bool group_dead'),0)\n"
+    "ccflags-y += -DTOSYA_EXIT_HAS_GROUP_DEAD\n"
+    "endif\n"
+    f"ccflags-y += -DVIOLA_KMI_ID={kmi_id} -DVIOLA_BUILD_KMI={kmi_id}\n"
+    "ccflags-y += -I$(srctree)/$(src)/include -I$(VIOLA_SHARED_DIR) -I$(VIOLA_BUILD_DIR) -I$(srctree)/$(src)\n"
+    "CFLAGS_viola_shared.o += -std=gnu11\n"
+    "CFLAGS_viola_libecc.o += -std=gnu11 -Oz -I$(VIOLA_SHARED_DIR)/vendor/libecc/include -Wframe-larger-than=4800\n"
     "asflags-y += -I$(obj) -I$(srctree)/$(src)/include -I$(srctree)/$(src)\n"
 )
 Path("Tosya/src/Kbuild").write_text(kbuild, encoding="utf-8")
 print(f"[+] Generated Tosya/src/Kbuild with tosya-y := {tosya_objs}")
-print("[+] Tosya/src patched cleanly for built-in build.")
+print("[+] Tosya/src patched cleanly for built-in Viola build.")
 PYEOF
 
 cat > Tosya/src/Kconfig <<'EOF'
 config TOSYA
-	bool "Tosya HMA/HMA-OSS kernel companion (built-in)"
-	depends on ARM64 && KALLSYMS_ALL && NET
+	bool "Tosya HMA/HMA-OSS kernel companion (built-in + Viola)"
+	depends on ARM64 && KALLSYMS_ALL && NET && TRACEPOINTS
 	default y
 	help
-	  Built-in Tosya kernel engine (Generic Netlink v11) for HMA/HMA-OSS
-	  UID, package directory, and cgroup hiding.
+	  Built-in Tosya kernel engine (Generic Netlink v11) with Viola
+	  caller admission and signed manifest verification.
 EOF
 
 ln -sfn ../Tosya/src drivers/tosya
 grep -q "drivers/tosya" drivers/Makefile || echo 'obj-$(CONFIG_TOSYA) += tosya/' >> drivers/Makefile
 grep -q "drivers/tosya/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/tosya/Kconfig"' drivers/Kconfig
-echo "[+] Tosya wired into drivers/tosya."
+echo "[+] Tosya (Viola) wired into drivers/tosya."
