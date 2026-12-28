@@ -147,16 +147,35 @@ replace_exact(
     "static bool g_auth_enabled;\nstatic bool g_system_paths_pinned;",
 )
 # Call VFS helpers directly when built-in (avoid tosya_sym kCFI/LTO indirect calls)
-replace_exact_count(
+replace_exact(
     auth_c,
-    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\n",
-    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\n",
-    5,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic typeof(&get_task_exe_file)",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\nstatic typeof(&get_task_exe_file)",
+)
+replace_exact(
+    auth_c,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\n\tif (g_get_task_exe_file)",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\n\tif (g_get_task_exe_file)",
+)
+replace_exact(
+    auth_c,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && \\\n\tLINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && \\\n\tLINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0) && defined(MODULE)",
+)
+replace_exact(
+    auth_c,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\n\tg_get_task_exe_file =\n\t\t(typeof(&get_task_exe_file))tosya_sym",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\n\tg_get_task_exe_file =\n\t\t(typeof(&get_task_exe_file))tosya_sym",
+)
+replace_exact(
+    auth_c,
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\n\tg_get_task_exe_file = NULL;",
+    "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0) && defined(MODULE)\n\tg_get_task_exe_file = NULL;",
 )
 # Add lazy system-path pinning helper right before tosya_auth_catalog_ready()
 replace_exact(
     auth_c,
-    "bool tosya_auth_catalog_ready(void)",
+    "bool tosya_auth_catalog_ready(void)\n{\n\treturn READ_ONCE(g_auth_enabled)",
     """static void tosya_auth_pin_system_paths_locked(void)
 {
 \tunsigned int i;
@@ -207,7 +226,7 @@ replace_exact(
 \t\tg_system_paths_pinned = true;
 }
 
-bool tosya_auth_catalog_ready(void)""",
+bool tosya_auth_catalog_ready(void)\n{\n\treturn READ_ONCE(g_auth_enabled)""",
 )
 # Lazily pin /system and /apex/com.android.runtime on catalog install when built-in
 replace_exact(
