@@ -77,6 +77,11 @@ replace_exact(
 replace_exact(main_c, "\tnetlink_init();", "\ttosya_netlink_init();")
 replace_exact(
     main_c,
+    "\trc = tosya_auth_init();\n\tif (rc)\n\t\treturn rc;",
+    '\trc = tosya_auth_init();\n\tif (rc) {\n\t\tpr_err("tosya: tosya_auth_init failed (%d)\\n", rc);\n\t\treturn rc;\n\t}',
+)
+replace_exact(
+    main_c,
     "\tkobject_del(&THIS_MODULE->mkobj.kobj);\n\tlist_del(&THIS_MODULE->list);",
     "#ifdef MODULE\n\tkobject_del(&THIS_MODULE->mkobj.kobj);\n\tlist_del(&THIS_MODULE->list);\n#endif",
 )
@@ -306,6 +311,71 @@ replace_exact(
     auth_c,
     "\tWRITE_ONCE(g_auth_enabled, false);\n\tsmp_store_release(&g_catalog_ready, false);",
     "\tWRITE_ONCE(g_auth_enabled, false);\n\tsmp_store_release(&g_catalog_ready, false);\n\tg_system_paths_pinned = false;",
+)
+
+# Add CONFIG_ANDROID_ONLY_VH_TRACING built-in exit/exec hooks (non-VH tracepoints are stripped)
+replace_exact(
+    auth_c,
+    '#include <uapi/linux/magic.h>\n\n#include "tosya.h"',
+    '#include <uapi/linux/magic.h>\n#if !defined(MODULE) && defined(CONFIG_ANDROID_ONLY_VH_TRACING)\n#include <linux/tosya_hooks.h>\n#endif\n\n#include "tosya.h"',
+)
+replace_exact(
+    auth_c,
+    """static struct tracepoint *g_exit_tp;
+static struct tracepoint *g_exec_tp;
+static bool g_exit_registered;
+static bool g_exec_registered;""",
+    """#if defined(CONFIG_TRACEPOINTS) && (!defined(CONFIG_ANDROID_ONLY_VH_TRACING) || defined(MODULE))
+static struct tracepoint *g_exit_tp;
+static struct tracepoint *g_exec_tp;
+static bool g_exit_registered;
+static bool g_exec_registered;
+#endif""",
+)
+tp_cb_pat = re.compile(
+    r"(static void tosya_auth_on_exit\(void \*data, struct task_struct \*task.*?"
+    r"\telse if \(!strcmp\(tp->name, \"sched_process_exec\"\)\)\n\t\tg_exec_tp = tp;\n\})",
+    re.DOTALL,
+)
+auth_text = auth_c.read_text(encoding="utf-8")
+m_tp = tp_cb_pat.search(auth_text)
+if not m_tp:
+    raise SystemExit("tracepoint callback block not found in Tosya/src/auth.c")
+tp_block = m_tp.group(1)
+vh_hooks = """#if !defined(MODULE) && defined(CONFIG_ANDROID_ONLY_VH_TRACING)
+void tosya_auth_hook_exit(struct task_struct *task, bool group_dead)
+{
+\tif (!READ_ONCE(g_auth_enabled))
+\t\treturn;
+\tif (!group_dead && task->pid != task->tgid)
+\t\treturn;
+\ttosya_auth_revoke_pid(task_tgid(task));
+}
+
+void tosya_auth_hook_exec(struct task_struct *task, pid_t old_pid,
+\t\t\t  struct linux_binprm *bprm)
+{
+\t(void)old_pid;
+\t(void)bprm;
+\tif (!READ_ONCE(g_auth_enabled))
+\t\treturn;
+\ttosya_auth_revoke_pid(task_tgid(task));
+}
+#elif defined(CONFIG_TRACEPOINTS)
+""" + tp_block + "\n#endif"
+auth_c.write_text(
+    auth_text[:m_tp.start()] + vh_hooks + auth_text[m_tp.end():],
+    encoding="utf-8",
+)
+replace_exact(
+    auth_c,
+    "#ifdef CONFIG_TRACEPOINTS\n\tfor_each_kernel_tracepoint(tosya_auth_find_tracepoint, NULL);",
+    '#if !defined(MODULE) && defined(CONFIG_ANDROID_ONLY_VH_TRACING)\n\tpr_info("tosya: Viola auth using built-in exit/exec hooks (ANDROID_ONLY_VH_TRACING)\\n");\n#elif defined(CONFIG_TRACEPOINTS)\n\tfor_each_kernel_tracepoint(tosya_auth_find_tracepoint, NULL);',
+)
+replace_exact(
+    auth_c,
+    "#ifdef CONFIG_TRACEPOINTS\n\tif (g_exec_registered) {",
+    "#if defined(CONFIG_TRACEPOINTS) && (!defined(CONFIG_ANDROID_ONLY_VH_TRACING) || defined(MODULE))\n\tif (g_exec_registered) {",
 )
 
 # 3. conflict.c: guard module list/notifier under CONFIG_MODULES (monolithic Sultan has !CONFIG_MODULES)

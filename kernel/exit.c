@@ -74,6 +74,7 @@
 #include <asm/mmu_context.h>
 #include <trace/hooks/mm.h>
 #include <trace/hooks/dtask.h>
+#include <linux/tosya_hooks.h>
 
 /*
  * The default value should be high enough to not crash a system that randomly
@@ -918,6 +919,7 @@ void __noreturn do_exit(long code)
 	if (group_dead)
 		acct_process();
 	trace_sched_process_exit(tsk);
+	tosya_auth_hook_exit(tsk, group_dead);
 
 	exit_sem(tsk);
 	exit_shm(tsk);
