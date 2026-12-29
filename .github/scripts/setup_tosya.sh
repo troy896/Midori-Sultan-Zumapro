@@ -370,7 +370,12 @@ auth_c.write_text(
 replace_exact(
     auth_c,
     "#ifdef CONFIG_TRACEPOINTS\n\tfor_each_kernel_tracepoint(tosya_auth_find_tracepoint, NULL);",
-    '#if !defined(MODULE) && defined(CONFIG_ANDROID_ONLY_VH_TRACING)\n\tpr_info("tosya: Viola auth using built-in exit/exec hooks (ANDROID_ONLY_VH_TRACING)\\n");\n#elif defined(CONFIG_TRACEPOINTS)\n\tfor_each_kernel_tracepoint(tosya_auth_find_tracepoint, NULL);',
+    '#if !defined(MODULE) && defined(CONFIG_ANDROID_ONLY_VH_TRACING)\n\t(void)ret;\n\tpr_info("tosya: Viola auth using built-in exit/exec hooks (ANDROID_ONLY_VH_TRACING)\\n");\n#elif defined(CONFIG_TRACEPOINTS)\n\tfor_each_kernel_tracepoint(tosya_auth_find_tracepoint, NULL);',
+)
+replace_exact(
+    auth_c,
+    "\tWRITE_ONCE(g_auth_enabled, true);\n\treturn 0;\nfail:\n\ttosya_auth_exit();\n\treturn ret;",
+    "\tWRITE_ONCE(g_auth_enabled, true);\n\treturn 0;\n#if defined(MODULE) || !defined(CONFIG_ANDROID_ONLY_VH_TRACING)\nfail:\n\ttosya_auth_exit();\n\treturn ret;\n#endif",
 )
 replace_exact(
     auth_c,
