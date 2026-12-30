@@ -515,7 +515,7 @@ config TOSYA
 	depends on ARM64 && KALLSYMS_ALL && NET && TRACEPOINTS
 	default y
 	help
-	  Built-in Tosya kernel engine (Generic Netlink v11) with Viola
+	  Built-in Tosya kernel engine (Generic Netlink v12) with Viola
 	  caller admission and signed manifest verification.
 EOF
 
