@@ -52,6 +52,11 @@ on:
         required: false
         type: boolean
         default: true
+      use_rkpvb:
+        description: 'Enable RKP Boot State Green (rkpvb)'
+        required: false
+        type: boolean
+        default: true
       use_bore:
         description: 'Enable Hardened BORE CPU scheduler'
         required: false
@@ -106,6 +111,10 @@ on:
         type: boolean
         default: false
       use_tosya:
+        required: false
+        type: boolean
+        default: true
+      use_rkpvb:
         required: false
         type: boolean
         default: true
@@ -223,6 +232,7 @@ jobs:
       USE_SUSFS: ${{ inputs.use_susfs }}
       USE_FGETPRIORITY: ${{ inputs.use_fgetpriority }}
       USE_TOSYA: ${{ inputs.use_tosya }}
+      USE_RKPVB: ${{ inputs.use_rkpvb }}
       USE_BORE: ${{ inputs.use_bore }}
       ADIOS_VERSION: ${{ inputs.adios_version || '4.0' }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
@@ -371,6 +381,14 @@ jobs:
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
 
+      - name: Setup rkpvb
+        if: env.USE_RKPVB == 'true'
+        working-directory: kernel
+        run: |
+          patch -p1 --fuzz=0 < .github/patches/rkpvb.patch
+          grep -q "CONFIG_RKPVB" drivers/misc/Makefile || echo 'obj-$(CONFIG_RKPVB) += rkpvb/' >> drivers/misc/Makefile
+          grep -q "drivers/misc/rkpvb/Kconfig" drivers/misc/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"drivers/misc/rkpvb/Kconfig\"";print a[i]}}' drivers/misc/Kconfig > drivers/misc/Kconfig.tmp && mv drivers/misc/Kconfig.tmp drivers/misc/Kconfig; }
+
       - name: Select ADIOS Version
         working-directory: kernel
         run: |
@@ -427,6 +445,10 @@ jobs:
             grep -q "^CONFIG_KALLSYMS_ALL=y$" out/.config || { echo "::error::Missing CONFIG_KALLSYMS_ALL=y in out/.config"; exit 1; }
             grep -q "^CONFIG_TRACEPOINTS=y$" out/.config || { echo "::error::Missing CONFIG_TRACEPOINTS=y in out/.config"; exit 1; }
           fi
+          if [ "${{ env.USE_RKPVB }}" = "true" ]; then
+            grep -q "^CONFIG_RKPVB=y$" out/.config || { echo "::error::Missing CONFIG_RKPVB=y in out/.config"; exit 1; }
+            grep -q "^CONFIG_HAVE_HW_BREAKPOINT=y$" out/.config || { echo "::error::Missing CONFIG_HAVE_HW_BREAKPOINT=y in out/.config"; exit 1; }
+          fi
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
             grep -q "^CONFIG_FGETPRIORITY=y$" out/.config || { echo "::error::Missing CONFIG_FGETPRIORITY=y in out/.config"; exit 1; }
           fi
@@ -468,7 +490,15 @@ jobs:
           if [ "${USE_FGETPRIORITY}" = "true" ]; then
             args+=(--include-fgetpriority --fgetpriority-sha "${FGETPRIORITY_SHA:-}")
           fi
+          if [ "${USE_RKPVB}" = "true" ]; then
+            args+=(--include-rkpscope)
+          fi
           python3 kernel/.github/scripts/fetch_module_zips.py "${args[@]}"
+          patch_args=(--dir modules --patch-krintegrity)
+          if [ "${USE_RKPVB}" = "true" ]; then
+            patch_args+=(--patch-rkpscope)
+          fi
+          python3 kernel/.github/scripts/patch_companion_modules.py "${patch_args[@]}"
           ls -lh modules/
 
       - name: Bundle Built-in Tosya Viola Module
@@ -528,5 +558,5 @@ jobs:
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variant: `MidoriSU-XX`
-            - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS ${{ inputs.adios_version || '4.0' }}`${{ inputs.use_bore && ', `Hardened BORE 5.1.0`' || '' }}, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
-            - Companion modules (Tosya built-in Viola, KriZygisk, KriSUSFS, KRINTEGRITY, NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
+            - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`${{ inputs.use_rkpvb && ', `rkpvb (MidoriSU-XX)`' || '' }}, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS ${{ inputs.adios_version || '4.0' }}`${{ inputs.use_bore && ', `Hardened BORE 5.1.0`' || '' }}, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Companion modules (Tosya built-in Viola, ${{ inputs.use_rkpvb && 'RKP-Scope (KRINTEGRITY OMK-patched), ' || '' }}KriZygisk, KriSUSFS, KRINTEGRITY (with /data/local/tmp inode spoof), NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
