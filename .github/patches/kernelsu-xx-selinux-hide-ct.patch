@@ -1,0 +1,212 @@
+diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
+index e33f46a..430f0c6 100644
+--- a/kernel/feature/selinux_hide.c
++++ b/kernel/feature/selinux_hide.c
+@@ -84,24 +84,8 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, const void
+ 	if (!str || !str[0])
+ 		return 0;
+ 
+-	if (!ksu_should_destroy_context(str, size, true))
+-		return 0;
+-
+-// this is wrong, this just fucks up ratelimit, rethink later, also better to catch in userspace
+-#if 0 // LINUX_VERSION_CODE >= KERNEL_VERSION(3, 5, 0) && defined(CONFIG_AUDIT)
+-	for (int i = 0; i < 16; i++) {
+-		struct audit_buffer *ab = audit_log_start(audit_context(), GFP_ATOMIC, AUDIT_SELINUX_ERR);
+-		if (!i) {
+-			audit_log_format(ab, "op=setxattr invalid_context=");
+-			audit_log_n_untrustedstring(ab, str, size);
+-		} else
+-			audit_log_format(ab, "");
+-		audit_log_end(ab);
+-	}
+-#endif
+-	// destroy
+-	pr_info_ratelimited("selinux_hide: inode_setxattr: destroy: %.*s\n", size, str);
+-	replace_after_second_colon(str, size);
++	if (ksu_hide_context_inplace(str, size, true) && IS_ENABLED(CONFIG_KSU_DEBUG))
++		pr_info_ratelimited("selinux_hide: inode_setxattr: destroy: %.*s\n", (int)size, str);
+ 	return 0;
+ }
+ 
+@@ -262,7 +246,8 @@ static __nocfi int ksu_sel_open_handle_status(struct inode *inode, struct file *
+ 
+ 	filp->private_data = ksu_fake_status_page;
+ 
+-	pr_info_ratelimited("selinux_hide: sel_open_handle_status: served fake_page\n");
++	if (IS_ENABLED(CONFIG_KSU_DEBUG))
++		pr_info_ratelimited("selinux_hide: sel_open_handle_status: served fake_page\n");
+ 	return ret;
+ }
+ #undef ksu_selinux_kernel_status_page
+diff --git a/kernel/feature/selinux_hide.h b/kernel/feature/selinux_hide.h
+index 1463484..4131903 100644
+--- a/kernel/feature/selinux_hide.h
++++ b/kernel/feature/selinux_hide.h
+@@ -309,30 +309,18 @@ static __always_inline char *sh_find_type_span(char *s, size_t max_len,
+ 	return p;
+ }
+ 
+-struct sh_seq_slot {
+-	u32 v;
+-} ____cacheline_aligned_in_smp;
+-
+-static struct sh_seq_slot sh_mutate_seq[16];
+-
+ static __always_inline void sh_mutate_type_span(char *t, size_t tlen, bool hit)
+ {
+-	static const char tbl[] = "@#$%ahpw";
+ 	if (unlikely(!t || !tlen))
+ 		return;
+ 
+-	u32 slot = task_cpu(current) & 15u;
+-	u32 seq = READ_ONCE(sh_mutate_seq[slot].v);
+-	WRITE_ONCE(sh_mutate_seq[slot].v, seq + (u32)hit);
+-	u32 idx = seq & 3u;
+ 	u8 m = (u8)(0u - (u32)hit);
+-
+ 	char *p1 = t + tlen - 1;
+ 	char *p0 = (tlen >= 3) ? (p1 - 1) : p1;
+ 	u8 c0 = (u8)*p0;
+ 	u8 c1 = (u8)*p1;
+-	u8 r0 = (u8)((tlen >= 3) ? tbl[4u + idx] : tbl[idx]);
+-	u8 r1 = (u8)tbl[idx];
++	u8 r0 = (u8)((tlen >= 3) ? 'z' : '@');
++	u8 r1 = (u8)'@';
+ 
+ 	WRITE_ONCE(*p0, (char)((c0 & (u8)~m) | (r0 & m)));
+ 	WRITE_ONCE(*p1, (char)((c1 & (u8)~m) | (r1 & m)));
+@@ -446,7 +434,7 @@ static __always_inline void replace_after_second_colon(char *str, size_t bound)
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wpragmas"
+ #pragma GCC diagnostic ignored "-Walloca"
+-static noinline void do_useless_alloc(size_t sz)
++static __maybe_unused noinline void do_useless_alloc(size_t sz)
+ {
+ 	char random[4];
+ 	get_random_bytes((void *)&random, 4);
+diff --git a/kernel/feature/selinux_hide_arm64.c b/kernel/feature/selinux_hide_arm64.c
+index 4180138..20a8c1b 100644
+--- a/kernel/feature/selinux_hide_arm64.c
++++ b/kernel/feature/selinux_hide_arm64.c
+@@ -43,7 +43,8 @@ asmlinkage struct page *sh_selinux_kernel_status_page(struct selinux_state *stat
+ 	if (unlikely(!ksu_fake_status_page))
+ 		return status;
+ 
+-	pr_info_ratelimited("selinux_hide: selinux_kernel_status_page: served fake_page\n");
++	if (IS_ENABLED(CONFIG_KSU_DEBUG))
++		pr_info_ratelimited("selinux_hide: selinux_kernel_status_page: served fake_page\n");
+ 	return ksu_fake_status_page;
+ }
+ #else
+@@ -60,7 +61,8 @@ asmlinkage struct page *sh_selinux_kernel_status_page(void)
+ 	if (unlikely(!ksu_fake_status_page))
+ 		return status;
+ 
+-	pr_info_ratelimited("selinux_hide: selinux_kernel_status_page: served fake_page\n");
++	if (IS_ENABLED(CONFIG_KSU_DEBUG))
++		pr_info_ratelimited("selinux_hide: selinux_kernel_status_page: served fake_page\n");
+ 	return ksu_fake_status_page;
+ }
+ #endif
+@@ -162,60 +164,39 @@ hook_classic:
+ #define SCONTEXT_MAX_LEN 128
+ static __always_inline int replace_scontext(char *scontext_copy, const char **scontext, u32 scontext_len)
+ {
+-	if (!should_hide_selinux())
++	if (!should_hide_selinux() || !*scontext || !scontext_len)
+ 		return 0;
+ 
+-	if (!!ksu_should_destroy_context(*scontext, scontext_len, true)) {
+-		do_useless_alloc(scontext_len);
+-		return -EINVAL;
+-	}
+-	return 0;
+-
+-#if 0	// seems useless
+-	// everyone will copy
+-	// strscpy feels nice on here, but compat version is per-byte.
+ 	const size_t max_copy = SCONTEXT_MAX_LEN - 1;
+-	const size_t sz = (scontext_len < max_copy) ? scontext_len : max_copy;
+-	memcpy(scontext_copy, *scontext, sz);
+-	scontext_copy[sz] = 0;
+-	barrier();
+-
+-	if (!ksu_should_destroy_context(*scontext, scontext_len, true)) {
+-		do_useless_alloc(scontext_len / 4);
++	if (unlikely(scontext_len > max_copy)) {
++		if (ksu_should_destroy_context(*scontext, scontext_len, true))
++			return -EINVAL;
+ 		return 0;
+ 	}
+ 
+-	pr_info_ratelimited("selinux_hide: security_context_to_sid: destroy: %.*s\n", scontext_len, *scontext);
+-	if (scontext_len > max_copy) {
+-		// we dont care on really huge stuff
+-		do_useless_alloc(scontext_len);
+-		return -EINVAL;
+-	}
+-
+-	replace_after_second_colon(scontext_copy, scontext_len);
++	memcpy(scontext_copy, *scontext, scontext_len);
++	scontext_copy[scontext_len] = 0;
++	if (ksu_hide_context_inplace(scontext_copy, scontext_len, true) && IS_ENABLED(CONFIG_KSU_DEBUG))
++		pr_info_ratelimited("selinux_hide: security_context_to_sid: destroy: %.*s\n", (int)scontext_len, scontext_copy);
+ 	*scontext = scontext_copy;
+ 	return 0;
+-#endif
+ }
+ 
+ static void *security_context_to_sid_core_fn __read_mostly = nullptr;
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
+ __nocfi asmlinkage int sh_security_context_to_sid_core(struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, int force)
+ {
+-#if 0	// seems useless
+ 	char scontext_copy[SCONTEXT_MAX_LEN];
+ 	if (!!replace_scontext(scontext_copy, &scontext, scontext_len))
+ 		return -EINVAL;
+-#endif
+-	if (!!replace_scontext(nullptr, &scontext, scontext_len))
+-		return -EINVAL;
+ 
+ 	return reinterpret_fptr(sh_security_context_to_sid_core, security_context_to_sid_core_fn)(state, scontext, scontext_len, sid, def_sid, gfp_flags, force);
+ }
+ #else
+ __nocfi asmlinkage int sh_security_context_to_sid_core(const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, int force)
+ {
+-	if (!!replace_scontext(nullptr, &scontext, scontext_len))
++	char scontext_copy[SCONTEXT_MAX_LEN];
++	if (!!replace_scontext(scontext_copy, &scontext, scontext_len))
+ 		return -EINVAL;
+ 
+ 	return reinterpret_fptr(sh_security_context_to_sid_core, security_context_to_sid_core_fn)(scontext, scontext_len, sid, def_sid, gfp_flags, force);
+@@ -225,7 +206,8 @@ __nocfi asmlinkage int sh_security_context_to_sid_core(const char *scontext, u32
+ #define SECURITY_CONTEXT_TO_SID_sstate	struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
+ __overloaded asmlinkage int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
+ {
+-	if (!!replace_scontext(nullptr, &scontext, scontext_len))
++	char scontext_copy[SCONTEXT_MAX_LEN];
++	if (!!replace_scontext(scontext_copy, &scontext, scontext_len))
+ 		return -EINVAL;
+ 
+ 	assume(!!&security_context_to_sid);
+@@ -235,7 +217,8 @@ __overloaded asmlinkage int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SI
+ #define SECURITY_CONTEXT_TO_SID_gfp	const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
+ __overloaded asmlinkage int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
+ {
+-	if (!!replace_scontext(nullptr, &scontext, scontext_len))
++	char scontext_copy[SCONTEXT_MAX_LEN];
++	if (!!replace_scontext(scontext_copy, &scontext, scontext_len))
+ 		return -EINVAL;
+ 
+ 	assume(!!&security_context_to_sid);
+@@ -245,7 +228,8 @@ __overloaded asmlinkage int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_S
+ #define SECURITY_CONTEXT_TO_SID_legacy	const char *scontext, u32 scontext_len, u32 *sid
+ __overloaded asmlinkage int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
+ {
+-	if (!!replace_scontext(nullptr, &scontext, scontext_len))
++	char scontext_copy[SCONTEXT_MAX_LEN];
++	if (!!replace_scontext(scontext_copy, &scontext, scontext_len))
+ 		return -EINVAL;
+ 
+ 	assume(!!&security_context_to_sid);

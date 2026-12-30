@@ -56,6 +56,11 @@ kp() {
 }
 
 kp xx~1
+SELINUX_HIDE_FIX="$KERNEL_DIR/.github/patches/kernelsu-xx-selinux-hide-ct.patch"
+if patch -p1 -d KernelSU --forward --dry-run < "$SELINUX_HIDE_FIX" > /dev/null 2>&1; then
+  echo "[+] Applying kernelsu-xx-selinux-hide-ct.patch..."
+  patch -p1 -d KernelSU --forward < "$SELINUX_HIDE_FIX"
+fi
 ln -sfn ../KernelSU/kernel drivers/kernelsu
 grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
 grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
