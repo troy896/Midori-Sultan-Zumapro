@@ -57,6 +57,11 @@ on:
         required: false
         type: boolean
         default: true
+      use_alwaysstrong_cmk:
+        description: 'Build AlwaysStrong CMK nightly (PlayIntegrityFork)'
+        required: false
+        type: boolean
+        default: true
       sync_susfs:
         description: 'Sync SUSFS patches before build'
         required: false
@@ -102,6 +107,10 @@ on:
         type: boolean
         default: true
       use_rkpvb:
+        required: false
+        type: boolean
+        default: true
+      use_alwaysstrong_cmk:
         required: false
         type: boolean
         default: true
@@ -192,6 +201,48 @@ jobs:
           name: tosya-viola-module
           path: tosya-viola-out/module/Tosya-*.zip
           retention-days: 1
+          if-no-files-found: error
+
+  build_alwaysstrong_cmk:
+    name: Build AlwaysStrong CMK Nightly
+    if: inputs.use_alwaysstrong_cmk
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zip unzip curl git ca-certificates
+
+      - name: Clone Evokerr/AlwaysStrong
+        run: |
+          set -euo pipefail
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            rm -rf alwaysstrong
+            if git clone --branch main https://gitlab.com/Evokerr/AlwaysStrong.git alwaysstrong; then
+              ok=1
+              break
+            fi
+            sleep $(( attempt * 5 ))
+          done
+          [ "$ok" = 1 ] || { echo "::error::Failed to clone Evokerr/AlwaysStrong" >&2; exit 1; }
+
+      - name: Build AlwaysStrong CMK Nightly (PlayIntegrityFork)
+        working-directory: alwaysstrong
+        run: |
+          set -euo pipefail
+          find native -path '*/prebuilt/*' -type f -exec touch {} +
+          AS_BUILD_TAG="$(git rev-list --count HEAD)-$(git rev-parse --short=7 HEAD)-nightly"
+          echo "[+] Building AlwaysStrong CMK nightly (${AS_BUILD_TAG})..."
+          bash build.sh --variant fork --engine cmk --build-tag "$AS_BUILD_TAG"
+          ls -lh out/AlwaysStrong-*-CMK.zip
+
+      - name: Upload AlwaysStrong CMK Nightly ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: Midori-Cashiris-Zumapro-AlwaysStrong-CMK
+          path: alwaysstrong/out/AlwaysStrong-*-CMK.zip
+          retention-days: 7
           if-no-files-found: error
 
   build:
@@ -471,8 +522,8 @@ jobs:
 
   publish_release:
     name: Publish GitHub Release
-    needs: [build]
-    if: always() && !cancelled() && needs.build.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish_release
+    needs: [build, build_alwaysstrong_cmk]
+    if: always() && !cancelled() && needs.build.result == 'success' && (needs.build_alwaysstrong_cmk.result == 'success' || needs.build_alwaysstrong_cmk.result == 'skipped') && github.event_name == 'workflow_dispatch' && inputs.publish_release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -504,4 +555,4 @@ jobs:
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variant: `MidoriSU-XX`
             - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`, `rkpvb (MidoriSU-XX)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
-            - Companion modules (Tosya built-in Viola, RKP-Scope, KriZygisk, NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
+            - Companion modules (Tosya built-in Viola, RKP-Scope, KriZygisk, NoMount, fgetpriority, AlwaysStrong CMK nightly) and MidoriSU APK are attached alongside the kernel zip.
