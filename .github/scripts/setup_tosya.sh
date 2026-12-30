@@ -54,8 +54,9 @@ from pathlib import Path
 
 def replace_exact(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding="utf-8")
-    if old not in text:
-        raise SystemExit(f"Anchor not found in {path}: {old!r}")
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f"Expected 1 occurrence in {path}, found {count}: {old!r}")
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 def replace_exact_count(path: Path, old: str, new: str, expected: int) -> None:
@@ -242,8 +243,8 @@ replace_exact(
 # Skip module-load-time caller & /system pinning checks during built-in late_initcall
 replace_exact(
     auth_c,
-    "\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;",
-    "#ifdef MODULE\n\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;\n#endif",
+    "int tosya_auth_init(void)\n{\n\tunsigned int i;\n\tint ret;\n\n\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;",
+    "int tosya_auth_init(void)\n{\n\tunsigned int i;\n\tint ret;\n\n#ifdef MODULE\n\tif (!current->mm || !uid_eq(current_euid(), GLOBAL_ROOT_UID) ||\n\t    READ_ONCE(current->ptrace))\n\t\treturn -EPERM;\n#endif",
 )
 replace_exact(
     auth_c,
