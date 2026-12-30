@@ -163,7 +163,7 @@ jobs:
           if-no-files-found: ignore
 
   sync_susfs:
-    if: github.event_name == 'workflow_dispatch' && inputs.sync_susfs && inputs.use_susfs && !inputs.susfs_commit
+    if: github.event_name == 'workflow_dispatch' && inputs.sync_susfs && inputs.use_susfs && !inputs.susfs_commit && (inputs.runner || 'ubuntu-24.04') != 'self-hosted'
     permissions:
       contents: write
     uses: ./.github/workflows/sync-susfs.yml
@@ -171,7 +171,7 @@ jobs:
   prepare_tosya_viola:
     name: Prepare Tosya Viola (userspace + signed module)
     if: inputs.use_tosya && !inputs.use_fgetpriority
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     steps:
       - name: Checkout scripts
         uses: actions/checkout@v7
@@ -180,24 +180,32 @@ jobs:
           fetch-depth: 1
 
       - name: Setup Python
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install Viola build dependencies
+        if: runner.environment != 'self-hosted'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends cmake ninja-build gnupg
           python3 -m pip install "cryptography>=46.0.0,<51"
 
       - name: Setup Android SDK and pinned NDK
+        if: runner.environment != 'self-hosted'
         uses: android-actions/setup-android@v4
         with:
           packages: ndk;30.0.16248370
 
       - name: Build Tosya Viola context, ARM64 tools & signed built-in module
         run: |
-          OUT_DIR="${{ github.workspace }}/tosya-viola-out"             bash .github/scripts/build_tosya_viola.sh
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+            export ANDROID_NDK_VERSION="${ANDROID_NDK_VERSION:-27.2.12479018}"
+          fi
+          OUT_DIR="${{ github.workspace }}/tosya-viola-out" \
+            bash .github/scripts/build_tosya_viola.sh
 
       - name: Upload Tosya Viola kernel context
         uses: actions/upload-artifact@v7
@@ -224,7 +232,7 @@ jobs:
       contents: write
     env:
       CLANG_VERSION: r536225
-      CCACHE_DIR: ${{ (inputs.runner || 'ubuntu-24.04') == 'self-hosted' && '/g/runner-cache/ccache' || format('{0}/.ccache', github.workspace) }}
+      CCACHE_DIR: ${{ (inputs.runner || 'ubuntu-24.04') == 'self-hosted' && '/home/patrick/runner-cache/ccache' || format('{0}/.ccache', github.workspace) }}
       KSU_VARIANT: MidoriSU-XX
       HOOK_MODE: ${{ inputs.hook_mode || 'branch link hijacking' }}
       NOMOUNT_BRANCH: ${{ inputs.nomount_branch || 'master' }}
@@ -308,7 +316,7 @@ jobs:
       - name: Download Toolchains (Clang r536225 & build-tools)
         run: |
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
-            TC_ROOT="/g/runner-cache/toolchains"
+            TC_ROOT="/home/patrick/runner-cache/toolchains"
             CLANG_DIR="${TC_ROOT}/clang-${{ env.CLANG_VERSION }}"
             BT_DIR="${TC_ROOT}/build-tools"
           else
@@ -328,7 +336,7 @@ jobs:
           else
             echo "[+] Reusing cached clang-${{ env.CLANG_VERSION }} at ${CLANG_DIR}"
           fi
-          if [ ! -d "${BT_DIR}/linux-x86/bin" ]; then
+          if [ ! -d "${BT_DIR}/bin" ] && [ ! -d "${BT_DIR}/linux-x86/bin" ]; then
             echo "[+] Downloading build-tools into ${BT_DIR}..."
             mkdir -p "$BT_DIR"
             retry aria2c -s16 -x16 -k1M -d "$TC_ROOT" -o build-tools.tar.gz "$MIRROR/build-tools.tar.gz"
@@ -338,7 +346,11 @@ jobs:
             echo "[+] Reusing cached build-tools at ${BT_DIR}"
           fi
           echo "${CLANG_DIR}/bin" >> "$GITHUB_PATH"
-          echo "${BT_DIR}/linux-x86/bin" >> "$GITHUB_PATH"
+          if [ -d "${BT_DIR}/bin" ]; then
+            echo "${BT_DIR}/bin" >> "$GITHUB_PATH"
+          else
+            echo "${BT_DIR}/linux-x86/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Setup KSU Variant, SUSFS & otg_host_shim
         working-directory: kernel
@@ -528,7 +540,7 @@ jobs:
     name: Publish GitHub Release
     needs: [build]
     if: always() && !cancelled() && needs.build.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish_release
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     permissions:
       contents: write
     steps:
