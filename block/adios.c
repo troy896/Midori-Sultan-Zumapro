@@ -1191,6 +1191,14 @@ static inline enum adios_class adios_class(unsigned int ioprio)
 	}
 }
 
+/* Everything but synchronous reads stops a quarter short of the tags. */
+static unsigned int adios_default_async_depth(struct request_queue *q)
+{
+	unsigned int nr = q->nr_requests;
+
+	return max(1U, nr - max(1U, nr / 4));
+}
+
 /*
  * Requests wait for a tag before they ever get here, and whoever holds
  * the tags decides who is seen. So no flow may keep more requests waiting
@@ -1215,15 +1223,13 @@ static void adios_limit_depth(blk_opf_t opf, struct blk_mq_alloc_data *data)
 	if (READ_ONCE(f->queued) >= max(part, 1U))
 		data->shallow_depth = adios_shallow(data, 1);
 	else if (!(op_is_sync(opf) && !op_is_write(opf)))
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
 		data->shallow_depth = adios_shallow(data, ad->async_depth);
-}
-
-/* Everything but synchronous reads stops a quarter short of the tags. */
-static unsigned int adios_default_async_depth(struct request_queue *q)
-{
-	unsigned int nr = q->nr_requests;
-
-	return max(1U, nr - max(1U, nr / 4));
+#else
+		/* nr_requests changes after ->depth_updated() */
+		data->shallow_depth = adios_shallow(data,
+					adios_default_async_depth(data->q));
+#endif
 }
 
 /*
