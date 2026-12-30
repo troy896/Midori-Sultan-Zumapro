@@ -52,6 +52,19 @@ on:
         required: false
         type: boolean
         default: true
+      use_bore:
+        description: 'Enable Hardened BORE CPU scheduler'
+        required: false
+        type: boolean
+        default: false
+      adios_version:
+        description: 'ADIOS I/O Scheduler Version'
+        required: true
+        type: choice
+        options:
+          - '4.0'
+          - '3.3'
+        default: '4.0'
       sync_susfs:
         description: 'Sync SUSFS patches before build'
         required: false
@@ -96,6 +109,14 @@ on:
         required: false
         type: boolean
         default: true
+      use_bore:
+        required: false
+        type: boolean
+        default: false
+      adios_version:
+        required: false
+        type: string
+        default: '4.0'
       susfs_commit:
         required: false
         type: string
@@ -202,6 +223,8 @@ jobs:
       USE_SUSFS: ${{ inputs.use_susfs }}
       USE_FGETPRIORITY: ${{ inputs.use_fgetpriority }}
       USE_TOSYA: ${{ inputs.use_tosya }}
+      USE_BORE: ${{ inputs.use_bore }}
+      ADIOS_VERSION: ${{ inputs.adios_version || '4.0' }}
       SUSFS_COMMIT: ${{ inputs.susfs_commit || '' }}
 
     steps:
@@ -348,6 +371,19 @@ jobs:
           grep -q "nomount" fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
           grep -q "fs/nomount/Kconfig" fs/Kconfig || { awk '{a[NR]=$0} /^endmenu/{l=NR} END{for(i=1;i<=NR;i++){if(i==l)print "source \"fs/nomount/Kconfig\"";print a[i]}}' fs/Kconfig > fs/Kconfig.tmp && mv fs/Kconfig.tmp fs/Kconfig; }
 
+      - name: Select ADIOS Version
+        working-directory: kernel
+        run: |
+          if [ "${{ env.ADIOS_VERSION }}" = "3.3" ]; then
+            echo "[+] Switching ADIOS I/O scheduler to v3.3.0..."
+            rm -f block/adios.c
+            git apply --include=block/adios.c .github/patches/android14-6.1/adios3.3.0.patch
+            grep -q '^#define ADIOS_VERSION "3.3.0"$' block/adios.c || { echo "::error::Failed to apply ADIOS 3.3.0"; exit 1; }
+          else
+            echo "[+] Using built-in ADIOS v4.0..."
+            grep -q '^#define ADIOS_VERSION "4\.' block/adios.c || { echo "::error::Expected ADIOS 4.x in block/adios.c"; exit 1; }
+          fi
+
       - name: Configure & Verify zumapro_defconfig
         working-directory: kernel
         run: |
@@ -376,7 +412,14 @@ jobs:
             ./scripts/config --file out/.config -e FGETPRIORITY
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_DEBUG_FS=y CONFIG_DEBUG_FS_ALLOW_ALL=y CONFIG_DEVTMPFS=y CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
+          if [ "${{ env.USE_BORE }}" = "true" ]; then
+            ./scripts/config --file out/.config -e SCHED_BORE
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          else
+            ./scripts/config --file out/.config -d SCHED_BORE
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          fi
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_DEBUG_FS=y CONFIG_DEBUG_FS_ALLOW_ALL=y CONFIG_DEVTMPFS=y CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
           if [ "${{ env.USE_TOSYA }}" = "true" ]; then
@@ -386,6 +429,11 @@ jobs:
           fi
           if [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
             grep -q "^CONFIG_FGETPRIORITY=y$" out/.config || { echo "::error::Missing CONFIG_FGETPRIORITY=y in out/.config"; exit 1; }
+          fi
+          if [ "${{ env.USE_BORE }}" = "true" ]; then
+            grep -q "^CONFIG_SCHED_BORE=y$" out/.config || { echo "::error::Missing CONFIG_SCHED_BORE=y in out/.config"; exit 1; }
+          else
+            ! grep -q "^CONFIG_SCHED_BORE=y$" out/.config || { echo "::error::CONFIG_SCHED_BORE unexpectedly enabled in out/.config"; exit 1; }
           fi
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
@@ -480,5 +528,5 @@ jobs:
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variant: `MidoriSU-XX`
-            - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS ${{ inputs.adios_version || '4.0' }}`${{ inputs.use_bore && ', `Hardened BORE 5.1.0`' || '' }}, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
             - Companion modules (Tosya built-in Viola, KriZygisk, KriSUSFS, KRINTEGRITY, NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
