@@ -331,13 +331,9 @@ jobs:
           name: tosya-viola-context
           path: tosya-viola-context
 
-      - name: Setup VPNHide Next, Tosya/fgetpriority, and NoMount
+      - name: Setup Tosya/fgetpriority and NoMount
         working-directory: kernel
         run: |
-          bash .github/scripts/git_clone_retry.sh /tmp/vpnhide_next --depth=1 -b main https://github.com/soranerai/vpnhide_next_backend.git
-          echo "VPNHIDE_SHA=$(git -C /tmp/vpnhide_next rev-parse HEAD)" >> "$GITHUB_ENV"
-          bash /tmp/vpnhide_next/kpatch/scripts/apply.sh . android14-6.1
-
           if [ "${{ env.USE_TOSYA }}" = "true" ] && [ "${{ env.USE_FGETPRIORITY }}" = "true" ]; then
             echo "::error::USE_TOSYA and USE_FGETPRIORITY cannot both be enabled (conflicting find_user/getpriority hooks)." >&2
             exit 1
@@ -398,7 +394,7 @@ jobs:
             ./scripts/config --file out/.config -e FGETPRIORITY
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
-          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_VPNHIDE=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
+          for sym in CONFIG_INTEGRATE_MODULES=y CONFIG_PSI=y CONFIG_MEMCG=y CONFIG_KSU=y CONFIG_NOMOUNT=y CONFIG_DEBUG_FS=y CONFIG_DEBUG_FS_ALLOW_ALL=y CONFIG_KRILIKD_EXEC_GATE=y CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_SCHED_BORE=y CONFIG_TCP_CONG_BBR=y CONFIG_NTFS3_FS=y CONFIG_EROFS_FS_ZIP_LZMA=y CONFIG_EROFS_FS_PCPU_KTHREAD=y CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI=y CONFIG_POSIX_MQUEUE=y CONFIG_IPC_NS=y CONFIG_SECURITY_SAFESETID=y; do
             grep -q "^${sym}$" out/.config || { echo "::error::Missing $sym in out/.config"; exit 1; }
           done
           if [ "${{ env.USE_TOSYA }}" = "true" ]; then
@@ -438,7 +434,6 @@ jobs:
             --out modules
             --nomount-branch "${NOMOUNT_BRANCH}"
             --nomount-sha "${NOMOUNT_SHA:-}"
-            --vpnhide-sha "${VPNHIDE_SHA:-}"
             --include-krizygisk
             --include-midorisu-apk
           )
@@ -508,5 +503,5 @@ jobs:
             - Target: Pixel 9 Pro XL (`komodo` / `zumapro`) with `CONFIG_INTEGRATE_MODULES=y`
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variant: `MidoriSU-XX`
-            - Features: `SUSFS v2.4.0`, `VPNHide Next`, `NoMount`, `Tosya (built-in + Viola)`, `rkpvb (MidoriSU-XX)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
-            - Companion modules (Tosya built-in Viola, RKP-Scope, KriZygisk, NoMount, VPNHide Next, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
+            - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`, `rkpvb (MidoriSU-XX)`, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS v4`, `Hardened BORE 5.1.0`, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
+            - Companion modules (Tosya built-in Viola, RKP-Scope, KriZygisk, NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.

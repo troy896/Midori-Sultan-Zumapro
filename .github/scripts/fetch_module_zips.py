@@ -6,7 +6,7 @@ Resolution order per module:
 2. GitHub Actions artifact from the latest successful run on the target branch.
 3. Latest GitHub Release asset matching the module pattern.
 
-If an Actions artifact ZIP wraps a single inner .zip (e.g. vpnhide-bridge.zip),
+If an Actions artifact ZIP wraps a single inner .zip (e.g. NoMount-*.zip),
 it is automatically unwrapped and validated as a flashable module ZIP.
 """
 from __future__ import annotations
@@ -229,7 +229,6 @@ def main() -> int:
     parser.add_argument("--out", required=True, help="Output directory for module ZIPs")
     parser.add_argument("--nomount-branch", default="master")
     parser.add_argument("--nomount-sha", default="")
-    parser.add_argument("--vpnhide-sha", default="")
     parser.add_argument("--include-fgetpriority", action="store_true")
     parser.add_argument("--fgetpriority-sha", default="")
     parser.add_argument("--include-tosya", action="store_true")
@@ -250,16 +249,6 @@ def main() -> int:
         sha=args.nomount_sha,
         art_pattern=r"^NoMount-",
         asset_pattern=r"^NoMount-.*\.zip$",
-        out_dir=out_dir,
-        token=token,
-    )
-    fetch_module(
-        label="VPNHide Next",
-        repo="soranerai/vpnhide_next_backend",
-        branch="main",
-        sha=args.vpnhide_sha,
-        art_pattern=r"^vpnhide-bridge$",
-        asset_pattern=r"^vpnhide-bridge\.zip$",
         out_dir=out_dir,
         token=token,
     )

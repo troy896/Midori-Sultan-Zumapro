@@ -53,7 +53,6 @@ IFS=$'\t' read -r NEW_REXXSU REXXSU_MSG < <(github_commit_info "RexxSU/KernelSU"
 IFS=$'\t' read -r NEW_MIDORI_KSU MIDORI_KSU_MSG < <(github_commit_info "midori01/KernelSU" "xx")
 IFS=$'\t' read -r NEW_SUSFS SUSFS_MSG < <(gitlab_commit_info "simonpunk/susfs4ksu" "gki-android14-6.1")
 IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "master" "kernel")
-IFS=$'\t' read -r NEW_VPNHIDE VPNHIDE_MSG < <(github_commit_info "soranerai/vpnhide_next_backend" "main")
 IFS=$'\t' read -r NEW_FGETPRIORITY FGETPRIORITY_MSG < <(github_commit_info "aerath-stuff/fgetpriority" "master" "kernel")
 IFS=$'\t' read -r NEW_OTG_SHIM OTG_SHIM_MSG < <(github_commit_info "leegarchat/twrp_device_google_pixels" "R12_16" "include/source/otg_host_shim")
 
@@ -63,10 +62,9 @@ NIGHTLY_JSON="$(jq -cn \
   --arg midori_ksu "$NEW_MIDORI_KSU" \
   --arg susfs "$NEW_SUSFS" \
   --arg nomount "$NEW_NOMOUNT" \
-  --arg vpnhide_next "$NEW_VPNHIDE" \
   --arg fgetpriority "$NEW_FGETPRIORITY" \
   --arg otg_shim "$NEW_OTG_SHIM" \
-  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, susfs:$susfs, nomount:$nomount, vpnhide_next:$vpnhide_next, fgetpriority:$fgetpriority, otg_shim:$otg_shim}')"
+  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, susfs:$susfs, nomount:$nomount, fgetpriority:$fgetpriority, otg_shim:$otg_shim}')"
 
 SUSFS_CHANGED="false"
 
@@ -99,7 +97,6 @@ else
   OLD_MIDORI_KSU="$(jq -r '.midori_ksu // ""' "$OLD_JSON")"
   OLD_SUSFS="$(jq -r '.susfs // ""' "$OLD_JSON")"
   OLD_NOMOUNT="$(jq -r '.nomount // ""' "$OLD_JSON")"
-  OLD_VPNHIDE="$(jq -r '.vpnhide_next // ""' "$OLD_JSON")"
   OLD_FGETPRIORITY="$(jq -r '.fgetpriority // ""' "$OLD_JSON")"
   OLD_OTG_SHIM="$(jq -r '.otg_shim // ""' "$OLD_JSON")"
 
@@ -115,10 +112,6 @@ else
   if [ "$OLD_NOMOUNT" != "$NEW_NOMOUNT" ]; then
     add_shared_variants
     add_note "NoMount" "$NEW_NOMOUNT" "$NOMOUNT_MSG"
-  fi
-  if [ "$OLD_VPNHIDE" != "$NEW_VPNHIDE" ]; then
-    add_shared_variants
-    add_note "VPNHide Next" "$NEW_VPNHIDE" "$VPNHIDE_MSG"
   fi
   if [ "$OLD_FGETPRIORITY" != "$NEW_FGETPRIORITY" ]; then
     add_shared_variants
