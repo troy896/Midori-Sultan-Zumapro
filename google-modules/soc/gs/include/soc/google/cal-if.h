@@ -111,7 +111,7 @@ extern void cal_cp_disable_dump_pc_no_pg(void);
 
 extern int cal_init(void);
 
-#ifdef CONFIG_DEBUG_FS
+#if defined(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_CMUCAL_DEBUG)
 extern void cal_register_pd_lookup_cmu_id(void *(*func)(u32 cmu_id));
 #else
 static inline

@@ -11,7 +11,7 @@
 #include "ra.h"
 
 /***        debugfs support        ***/
-#ifdef CONFIG_DEBUG_FS
+#if defined(CONFIG_DEBUG_FS) && IS_ENABLED(CONFIG_CMUCAL_DEBUG)
 #define MAX_NAME_SIZE	50
 #define INFO_SIZE (SZ_32K)
 
