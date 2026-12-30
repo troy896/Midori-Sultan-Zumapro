@@ -211,6 +211,29 @@ KRI_DAEMON_ADD = """  if [ -f "$STATE_DIR/keymint" ] && [ ! -L "$STATE_DIR/keymi
     esac
   fi"""
 
+KRI_GMS_FIRSTCLEAR_PATH = "features/gms_firstclear.sh"
+KRI_GMS_FIRSTCLEAR_NOOP = """#!/system/bin/sh
+# Disabled by patch_companion_modules.py: skip the one-time
+# `pm clear com.google.android.gms` on first flash/consecration so Google
+# accounts, Wallet cards, and Wear OS pairings stay intact.
+MODDIR=${0%/*}
+[ -f "$MODDIR/../lib/common.sh" ] && . "$MODDIR/../lib/common.sh"
+[ -f "$MODDIR/../lib/constants.sh" ] && . "$MODDIR/../lib/constants.sh"
+: "${GMS_FIRSTCLEAR_MARKER:=$SPECTER_DIR/.gms_firstclear_done}"
+[ -n "${SPECTER_DIR:-}" ] && mkdir -p "$SPECTER_DIR" 2>/dev/null || true
+: > "$GMS_FIRSTCLEAR_MARKER" 2>/dev/null || true
+if command -v log_i >/dev/null 2>&1; then
+  log_i "GMS_FIRSTCLEAR" "Disabled by patch: skipping first-time GMS data/cache clear"
+fi
+exit 0
+"""
+
+KRI_ACTION_FIRSTCLEAR_OLD = '  if _feature_should_run "firstboot_gms_clear" 1; then'
+KRI_ACTION_FIRSTCLEAR_NEW = '  if _feature_should_run "firstboot_gms_clear" 0; then'
+
+KRI_CONST_FIRSTCLEAR_OLD = "toggle_firstboot_gms_clear:1"
+KRI_CONST_FIRSTCLEAR_NEW = "toggle_firstboot_gms_clear:0"
+
 
 def require_replace_once(
     text: str,
@@ -408,7 +431,13 @@ def patch_rkpscope(zip_path: Path) -> None:
 
 def patch_krintegrity(zip_path: Path) -> None:
     print(f"[*] Patching KRINTEGRITY archive: {zip_path}")
-    targets = ["service.sh", "action.sh", "krintegrity_backends/omk/daemon"]
+    targets = [
+        "service.sh",
+        "action.sh",
+        "krintegrity_backends/omk/daemon",
+        "lib/constants.sh",
+        KRI_GMS_FIRSTCLEAR_PATH,
+    ]
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
         missing = [t for t in targets if t not in names]
@@ -455,7 +484,13 @@ def patch_krintegrity(zip_path: Path) -> None:
         f"{zip_path.name}:action.sh spoof_tmp_inode hook",
         guard="spoof_tmp_inode.sh",
     )
-    if c2:
+    act, c2b = require_replace_once(
+        act,
+        KRI_ACTION_FIRSTCLEAR_OLD,
+        KRI_ACTION_FIRSTCLEAR_NEW,
+        f"{zip_path.name}:action.sh disable firstboot_gms_clear default",
+    )
+    if c2 or c2b:
         replacements["action.sh"] = act.encode("utf-8")
         changed_any = True
 
@@ -470,6 +505,26 @@ def patch_krintegrity(zip_path: Path) -> None:
     )
     if c3:
         replacements["krintegrity_backends/omk/daemon"] = daemon.encode("utf-8")
+        changed_any = True
+
+    # 5. lib/constants.sh (default toggle_firstboot_gms_clear off)
+    consts = raw["lib/constants.sh"]
+    consts, c4 = require_replace_once(
+        consts,
+        KRI_CONST_FIRSTCLEAR_OLD,
+        KRI_CONST_FIRSTCLEAR_NEW,
+        f"{zip_path.name}:lib/constants.sh disable toggle_firstboot_gms_clear default",
+    )
+    if c4:
+        replacements["lib/constants.sh"] = consts.encode("utf-8")
+        changed_any = True
+
+    # 6. features/gms_firstclear.sh (neutralize first-time pm clear com.google.android.gms)
+    if raw[KRI_GMS_FIRSTCLEAR_PATH] == KRI_GMS_FIRSTCLEAR_NOOP:
+        print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already disabled")
+    else:
+        replacements[KRI_GMS_FIRSTCLEAR_PATH] = KRI_GMS_FIRSTCLEAR_NOOP.encode("utf-8")
+        print(f"[+] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: neutralized")
         changed_any = True
 
     if changed_any:
