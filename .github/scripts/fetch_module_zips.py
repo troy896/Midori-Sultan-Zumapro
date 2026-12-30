@@ -235,7 +235,8 @@ def main() -> int:
     parser.add_argument("--tosya-sha", default="")
     parser.add_argument("--include-krizygisk", action="store_true")
     parser.add_argument("--include-midorisu-apk", action="store_true")
-    parser.add_argument("--include-rkpscope", action="store_true")
+    parser.add_argument("--include-krisusfs", action="store_true")
+    parser.add_argument("--include-krintegrity", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.out)
@@ -289,14 +290,26 @@ def main() -> int:
             out_dir=out_dir,
             token=token,
         )
-    if args.include_rkpscope:
+    if args.include_krisusfs:
         fetch_module(
-            label="RKP-Scope",
-            repo="midori01/RkpScope",
+            label="KriSUSFS",
+            repo="krilikd-factory/KriSUSFS",
             branch="main",
             sha="",
-            art_pattern=r"^RKP-Scope-",
-            asset_pattern=r"^RKP-Scope-.*\.zip$",
+            art_pattern=r"^KriSUSFS-",
+            asset_pattern=r"^KriSUSFS-.*\.zip$",
+            out_dir=out_dir,
+            token=token,
+            prefer_release=True,
+        )
+    if args.include_krintegrity:
+        fetch_module(
+            label="KRINTEGRITY",
+            repo="krilikd-factory/KRINTEGRITY",
+            branch="main",
+            sha="",
+            art_pattern=r"^KRINTEGRITY-",
+            asset_pattern=r"^KRINTEGRITY-.*\.zip$",
             out_dir=out_dir,
             token=token,
             prefer_release=True,
