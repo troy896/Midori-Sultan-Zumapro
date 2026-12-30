@@ -234,6 +234,13 @@ KRI_ACTION_FIRSTCLEAR_NEW = '  if _feature_should_run "firstboot_gms_clear" 0; t
 KRI_CONST_FIRSTCLEAR_OLD = "toggle_firstboot_gms_clear:1"
 KRI_CONST_FIRSTCLEAR_NEW = "toggle_firstboot_gms_clear:0"
 
+KRI_CONST_REATTEST_ANCHOR = "toggle_firstboot_gms_clear:0"
+KRI_CONST_REATTEST_NEW = "toggle_firstboot_gms_clear:0\ntoggle_action_play_reattest:0"
+
+KRI_PLAYREPORT_PATH = "features/play_report.sh"
+KRI_PLAYREPORT_OLD = "_reattest=$(cfg_get toggle_action_play_reattest 1)"
+KRI_PLAYREPORT_NEW = "_reattest=$(cfg_get toggle_action_play_reattest 0)"
+
 
 def require_replace_once(
     text: str,
@@ -437,6 +444,7 @@ def patch_krintegrity(zip_path: Path) -> None:
         "krintegrity_backends/omk/daemon",
         "lib/constants.sh",
         KRI_GMS_FIRSTCLEAR_PATH,
+        KRI_PLAYREPORT_PATH,
     ]
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
@@ -507,7 +515,7 @@ def patch_krintegrity(zip_path: Path) -> None:
         replacements["krintegrity_backends/omk/daemon"] = daemon.encode("utf-8")
         changed_any = True
 
-    # 5. lib/constants.sh (default toggle_firstboot_gms_clear off)
+    # 5. lib/constants.sh (default toggle_firstboot_gms_clear & toggle_action_play_reattest off)
     consts = raw["lib/constants.sh"]
     consts, c4 = require_replace_once(
         consts,
@@ -515,7 +523,14 @@ def patch_krintegrity(zip_path: Path) -> None:
         KRI_CONST_FIRSTCLEAR_NEW,
         f"{zip_path.name}:lib/constants.sh disable toggle_firstboot_gms_clear default",
     )
-    if c4:
+    consts, c4b = require_replace_once(
+        consts,
+        KRI_CONST_REATTEST_ANCHOR,
+        KRI_CONST_REATTEST_NEW,
+        f"{zip_path.name}:lib/constants.sh default toggle_action_play_reattest off",
+        guard="toggle_action_play_reattest:0",
+    )
+    if c4 or c4b:
         replacements["lib/constants.sh"] = consts.encode("utf-8")
         changed_any = True
 
@@ -525,6 +540,18 @@ def patch_krintegrity(zip_path: Path) -> None:
     else:
         replacements[KRI_GMS_FIRSTCLEAR_PATH] = KRI_GMS_FIRSTCLEAR_NOOP.encode("utf-8")
         print(f"[+] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: neutralized")
+        changed_any = True
+
+    # 7. features/play_report.sh (report-only by default; no Play Store pm clear / GMS cache wipe)
+    pr = raw[KRI_PLAYREPORT_PATH]
+    pr, c5 = require_replace_once(
+        pr,
+        KRI_PLAYREPORT_OLD,
+        KRI_PLAYREPORT_NEW,
+        f"{zip_path.name}:{KRI_PLAYREPORT_PATH} disable default play_reattest clear",
+    )
+    if c5:
+        replacements[KRI_PLAYREPORT_PATH] = pr.encode("utf-8")
         changed_any = True
 
     if changed_any:
