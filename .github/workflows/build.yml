@@ -227,6 +227,40 @@ jobs:
           done
           [ "$ok" = 1 ] || { echo "::error::Failed to clone Evokerr/AlwaysStrong" >&2; exit 1; }
 
+      - name: Patch AlwaysStrong for KriZygisk Detection
+        working-directory: alwaysstrong
+        run: |
+          python3 - << 'PY'
+          import re
+          from pathlib import Path
+
+          def add_ids(rel: str, pattern: str, extra: str) -> None:
+              p = Path(rel)
+              text = p.read_text(encoding="utf-8")
+              if re.search(r"\bkrizygisk\b", text):
+                  print(f"[=] {rel}: krizygisk already present")
+                  return
+              m = re.search(pattern, text)
+              if not m:
+                  raise SystemExit(f"::error::{rel}: expected Zygisk module list not found")
+              updated = text[:m.end(1)] + " " + extra + text[m.end(1):]
+              p.write_text(updated, encoding="utf-8")
+              print(f"[+] {rel}: added {extra}")
+
+          add_ids(
+              "module/as_store.sh",
+              r"(for _z in [^\n;]*\bzygisksu\b[^\n;]*);",
+              "krizygisk KriZygisk",
+          )
+          add_ids(
+              "module/collect_logs.sh",
+              r"(for z in [^\n;]*\bzygisksu\b[^\n;]*);",
+              "krizygisk",
+          )
+          PY
+          sh -n module/as_store.sh
+          sh -n module/collect_logs.sh
+
       - name: Build AlwaysStrong CMK Nightly (PlayIntegrityFork)
         working-directory: alwaysstrong
         run: |
@@ -236,6 +270,9 @@ jobs:
           echo "[+] Building AlwaysStrong CMK nightly (${AS_BUILD_TAG})..."
           bash build.sh --variant fork --engine cmk --build-tag "$AS_BUILD_TAG"
           ls -lh out/AlwaysStrong-*-CMK.zip
+          zip_path="$(ls out/AlwaysStrong-*-CMK.zip | head -n 1)"
+          unzip -p "$zip_path" as_store.sh | grep -q '\bkrizygisk\b' || { echo "::error::krizygisk missing in packaged as_store.sh" >&2; exit 1; }
+          unzip -p "$zip_path" collect_logs.sh | grep -q '\bkrizygisk\b' || { echo "::error::krizygisk missing in packaged collect_logs.sh" >&2; exit 1; }
 
       - name: Upload AlwaysStrong CMK Nightly ZIP
         uses: actions/upload-artifact@v7
