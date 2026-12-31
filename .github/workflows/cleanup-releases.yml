@@ -68,11 +68,9 @@ jobs:
               echo "- [dry-run] \`${tag}\` (${pub})" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "[-] Deleting release id=${rel_id} tag=${tag} (${pub})..."
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}" --silent || true
               if [ -n "$tag" ]; then
-                gh release delete "$tag" --yes --cleanup-tag || \
-                  gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}"
-              else
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}" --silent 2>/dev/null || true
               fi
               echo "- \`${tag:-id:$rel_id}\` (${pub})" >> "$GITHUB_STEP_SUMMARY"
               DELETED=$((DELETED + 1))
