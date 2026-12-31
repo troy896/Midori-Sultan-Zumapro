@@ -430,6 +430,9 @@ jobs:
           if [ "${{ env.USE_SUSFS }}" = "false" ]; then
             ./scripts/config --file out/.config -d KSU_SUSFS -d KSU_SUSFS_PRIORITY_UID_FILTER
             make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          else
+            ./scripts/config --file out/.config -d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+            make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           fi
           if [ "${{ env.USE_TOSYA }}" = "false" ]; then
             ./scripts/config --file out/.config -d TOSYA
@@ -471,6 +474,7 @@ jobs:
           fi
           if [ "${{ env.USE_SUSFS }}" = "true" ]; then
             grep -q "^CONFIG_KSU_SUSFS=y$" out/.config || { echo "::error::Missing CONFIG_KSU_SUSFS=y in out/.config"; exit 1; }
+            ! grep -q "^CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y$" out/.config || { echo "::error::CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS unexpectedly enabled in out/.config"; exit 1; }
           fi
           if [ "${{ env.HOOK_MODE }}" = "branch link hijacking" ]; then
             grep -q "^CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y$" out/.config || { echo "::error::Missing CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y"; exit 1; }
