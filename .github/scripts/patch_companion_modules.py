@@ -4,10 +4,9 @@
 Supported patches:
 - --patch-rkpscope: Teach RKP-Scope-*.zip to recognize KRINTEGRITY's vendored
   CustomMyKeymint backend under /data/adb/modules/krintegrity/krintegrity_backends/omk.
-- --patch-krintegrity: Inject features/spoof_tmp_inode.sh (SUSFS kstat spoof
-  for /data/local/tmp when st_ino > 10000), invoke it from service.sh and
-  action.sh, and teach krintegrity_backends/omk/daemon to honor managed
-  rkp_scope / disable_strongbox keymint wrappers in /data/adb/omk/keymint.
+- --patch-krintegrity: Teach krintegrity_backends/omk/daemon to honor managed
+  rkp_scope / disable_strongbox keymint wrappers in /data/adb/omk/keymint, and
+  keep Play/GMS wipe defaults disabled.
 """
 from __future__ import annotations
 
@@ -107,96 +106,6 @@ if [ ! -d "$OMK" ] || [ -f "$OMK/disable" ] || [ -f "$OMK/remove" ]; then
     OMK="/data/adb/modules/krintegrity/krintegrity_backends/omk"
   fi
 fi"""
-
-KRI_SPOOF_SCRIPT_PATH = "features/spoof_tmp_inode.sh"
-KRI_SPOOF_SCRIPT_BODY = """#!/system/bin/sh
-# Spoof /data/local/tmp st_ino via SUSFS when its real inode exceeds
-# Duck Detector's early-boot threshold (10000). Passing 'default' for the
-# remaining 11 kstat fields leaves their KSTAT_SPOOF_* bits unset so live
-# dev/nlink/size/timestamps/blocks remain unmodified.
-MODDIR=${0%/*}
-[ -f "$MODDIR/../lib/common.sh" ] && . "$MODDIR/../lib/common.sh"
-
-_log_i() {
-  if command -v log_i >/dev/null 2>&1; then
-    log_i "TMPINO" "$1"
-  else
-    printf '[TMPINO] %s\\n' "$1"
-  fi
-}
-_log_w() {
-  if command -v log_w >/dev/null 2>&1; then
-    log_w "TMPINO" "$1"
-  else
-    printf '[TMPINO] WARN: %s\\n' "$1"
-  fi
-}
-
-TARGET="/data/local/tmp"
-SPOOF_INO="${KRINTEGRITY_TMP_INO:-2048}"
-THRESHOLD=10000
-
-[ -d "$TARGET" ] || { _log_w "$TARGET missing; skipping"; exit 0; }
-
-CUR_INO=""
-if command -v stat >/dev/null 2>&1; then
-  CUR_INO=$(stat -c '%i' "$TARGET" 2>/dev/null || true)
-fi
-if [ -z "$CUR_INO" ]; then
-  CUR_INO=$(ls -id "$TARGET" 2>/dev/null | awk '{print $1}' || true)
-fi
-case "$CUR_INO" in
-  ''|*[!0-9]*) _log_w "could not read $TARGET inode ('$CUR_INO'); skipping"; exit 0 ;;
-esac
-
-if [ "$CUR_INO" -le "$THRESHOLD" ]; then
-  _log_i "$TARGET inode=$CUR_INO <= $THRESHOLD; no spoof needed"
-  exit 0
-fi
-
-SUSFS_BIN=""
-for _cand in \\
-  /data/adb/ksu/bin/susfs \\
-  /data/adb/ksu/bin/ksu_susfs \\
-  /data/adb/krisusfs/susfs \\
-  /data/adb/modules/krisusfs/tools/susfs; do
-  if [ -x "$_cand" ]; then
-    SUSFS_BIN="$_cand"
-    break
-  fi
-done
-if [ -z "$SUSFS_BIN" ]; then
-  SUSFS_BIN=$(command -v susfs 2>/dev/null || command -v ksu_susfs 2>/dev/null || true)
-fi
-if [ -z "$SUSFS_BIN" ] || [ ! -x "$SUSFS_BIN" ]; then
-  _log_w "susfs CLI not found; leaving $TARGET inode=$CUR_INO"
-  exit 0
-fi
-
-if "$SUSFS_BIN" add_sus_kstat_statically "$TARGET" "$SPOOF_INO" \\
-  default default default \\
-  default default default default default default \\
-  default default; then
-  _log_i "spoofed $TARGET inode $CUR_INO -> $SPOOF_INO via $SUSFS_BIN"
-else
-  _log_w "add_sus_kstat_statically failed (rc=$?) via $SUSFS_BIN"
-fi
-exit 0
-"""
-
-KRI_SERVICE_ANCHOR = (
-    '[ "$(cfg_get toggle_prop_handler 1)" != "0" ] && '
-    'sh "$MODDIR/features/boot_state_props.sh" >"$SPECTER_DIR/log/boot_state_props.log" 2>&1 || true'
-)
-KRI_SERVICE_ADD = (
-    '[ -f "$MODDIR/features/spoof_tmp_inode.sh" ] && '
-    'sh "$MODDIR/features/spoof_tmp_inode.sh" >"$SPECTER_DIR/log/boot_spoof_tmp_inode.log" 2>&1 || true'
-)
-
-KRI_ACTION_ANCHOR = '  sh "$MODDIR/features/strongbox_mask.sh" || log_w "ACTION" "StrongBox mask step skipped/failed"'
-KRI_ACTION_ADD = """  [ -f "$MODDIR/features/spoof_tmp_inode.sh" ] && {
-    sh "$MODDIR/features/spoof_tmp_inode.sh" || log_w "ACTION" "tmp inode spoof skipped/failed"
-  }"""
 
 KRI_DAEMON_ANCHOR = """find_module_keymint() {
   # The module payload is authoritative after an upgrade. A stale hot-update
@@ -442,7 +351,6 @@ def patch_rkpscope(zip_path: Path) -> None:
 def patch_krintegrity(zip_path: Path) -> None:
     print(f"[*] Patching KRINTEGRITY archive: {zip_path}")
     targets = [
-        "service.sh",
         "action.sh",
         "krintegrity_backends/omk/daemon",
         "lib/constants.sh",
@@ -456,47 +364,12 @@ def patch_krintegrity(zip_path: Path) -> None:
         has_gms_firstclear = KRI_GMS_FIRSTCLEAR_PATH in names
         read_targets = [*targets, KRI_GMS_FIRSTCLEAR_PATH] if has_gms_firstclear else list(targets)
         raw = {t: zf.read(t).decode("utf-8").replace("\r\n", "\n") for t in read_targets}
-        existing_spoof = (
-            zf.read(KRI_SPOOF_SCRIPT_PATH).decode("utf-8").replace("\r\n", "\n")
-            if KRI_SPOOF_SCRIPT_PATH in names
-            else None
-        )
 
     replacements: dict[str, bytes] = {}
-    additions: dict[str, tuple[bytes, int]] = {}
     changed_any = False
 
-    # 1. features/spoof_tmp_inode.sh
-    if existing_spoof == KRI_SPOOF_SCRIPT_BODY:
-        print(f"[=] {zip_path.name}:{KRI_SPOOF_SCRIPT_PATH}: already up to date")
-    else:
-        additions[KRI_SPOOF_SCRIPT_PATH] = (KRI_SPOOF_SCRIPT_BODY.encode("utf-8"), 0o100755)
-        print(f"[+] {zip_path.name}:{KRI_SPOOF_SCRIPT_PATH}: {'updated' if existing_spoof is not None else 'added'}")
-        changed_any = True
-
-    # 2. service.sh
-    svc = raw["service.sh"]
-    svc, c1 = require_replace_once(
-        svc,
-        KRI_SERVICE_ANCHOR,
-        KRI_SERVICE_ANCHOR + "\n" + KRI_SERVICE_ADD,
-        f"{zip_path.name}:service.sh spoof_tmp_inode hook",
-        guard="spoof_tmp_inode.sh",
-    )
-    if c1:
-        replacements["service.sh"] = svc.encode("utf-8")
-        changed_any = True
-
-    # 3. action.sh
+    # 1. action.sh (disable firstboot_gms_clear default if present)
     act = raw["action.sh"]
-    act, c2 = require_replace_once(
-        act,
-        KRI_ACTION_ANCHOR,
-        KRI_ACTION_ANCHOR + "\n" + KRI_ACTION_ADD,
-        f"{zip_path.name}:action.sh spoof_tmp_inode hook",
-        guard="spoof_tmp_inode.sh",
-    )
-    c2b = False
     if KRI_ACTION_FIRSTCLEAR_OLD in act or KRI_ACTION_FIRSTCLEAR_NEW in act:
         act, c2b = require_replace_once(
             act,
@@ -504,13 +377,13 @@ def patch_krintegrity(zip_path: Path) -> None:
             KRI_ACTION_FIRSTCLEAR_NEW,
             f"{zip_path.name}:action.sh disable firstboot_gms_clear default",
         )
+        if c2b:
+            replacements["action.sh"] = act.encode("utf-8")
+            changed_any = True
     else:
         print(f"[=] {zip_path.name}:action.sh: firstboot_gms_clear already removed upstream")
-    if c2 or c2b:
-        replacements["action.sh"] = act.encode("utf-8")
-        changed_any = True
 
-    # 4. krintegrity_backends/omk/daemon
+    # 2. krintegrity_backends/omk/daemon
     daemon = raw["krintegrity_backends/omk/daemon"]
     daemon, c3 = require_replace_once(
         daemon,
@@ -523,7 +396,7 @@ def patch_krintegrity(zip_path: Path) -> None:
         replacements["krintegrity_backends/omk/daemon"] = daemon.encode("utf-8")
         changed_any = True
 
-    # 5. lib/constants.sh (default toggle_firstboot_gms_clear [if present] & toggle_action_play_reattest off)
+    # 3. lib/constants.sh (default toggle_firstboot_gms_clear [if present] & toggle_action_play_reattest off)
     consts = raw["lib/constants.sh"]
     c4 = False
     if KRI_CONST_FIRSTCLEAR_OLD in consts or KRI_CONST_FIRSTCLEAR_NEW in consts:
@@ -546,7 +419,7 @@ def patch_krintegrity(zip_path: Path) -> None:
         replacements["lib/constants.sh"] = consts.encode("utf-8")
         changed_any = True
 
-    # 6. features/gms_firstclear.sh (neutralize first-time pm clear com.google.android.gms when present)
+    # 4. features/gms_firstclear.sh (neutralize first-time pm clear com.google.android.gms when present)
     if has_gms_firstclear:
         if raw[KRI_GMS_FIRSTCLEAR_PATH] == KRI_GMS_FIRSTCLEAR_NOOP:
             print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already disabled")
@@ -557,7 +430,7 @@ def patch_krintegrity(zip_path: Path) -> None:
     else:
         print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already removed upstream")
 
-    # 7. features/play_report.sh (report-only by default; no Play Store pm clear / GMS cache wipe)
+    # 5. features/play_report.sh (report-only by default; no Play Store pm clear / GMS cache wipe)
     pr = raw[KRI_PLAYREPORT_PATH]
     pr, c5 = require_replace_once(
         pr,
@@ -570,11 +443,10 @@ def patch_krintegrity(zip_path: Path) -> None:
         changed_any = True
 
     if changed_any:
-        rewrite_zip_atomic(zip_path, replacements, additions, [*read_targets, KRI_SPOOF_SCRIPT_PATH])
+        rewrite_zip_atomic(zip_path, replacements, {}, list(read_targets))
         print(f"[+] Updated {zip_path.name}")
     else:
         print(f"[=] {zip_path.name}: already fully patched")
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Patch fetched companion module ZIPs.")
@@ -583,7 +455,7 @@ def main() -> int:
     parser.add_argument(
         "--patch-krintegrity",
         action="store_true",
-        help="Patch KRINTEGRITY-*.zip with /data/local/tmp inode spoof and wrapper support",
+        help="Patch KRINTEGRITY-*.zip with OMK wrapper support and non-destructive Play/GMS defaults",
     )
     args = parser.parse_args()
 

@@ -575,4 +575,4 @@ jobs:
             - AnyKernel3: `Ante0/AnyKernel3` (`sultan-17-zumapro`)
             - Variant: `MidoriSU-XX`
             - Features: `SUSFS v2.4.0`, `NoMount`, `Tosya (built-in + Viola)`${{ inputs.use_rkpvb && ', `rkpvb (MidoriSU-XX)`' || '' }}, `KRILIKD Exec Gate`, `otg_host_shim`, `ADIOS ${{ inputs.adios_version || '4.0' }}`${{ inputs.use_bore && ', `Hardened BORE 5.1.0`' || '' }}, `BBRv3`, `NTSYNC`, `NTFS3`, `WrapFD`, `v4l2loopback`
-            - Companion modules (Tosya built-in Viola, ${{ inputs.use_rkpvb && 'RKP-Scope (KRINTEGRITY OMK-patched), ' || '' }}KriZygisk, KriSUSFS, KRINTEGRITY (with /data/local/tmp inode spoof), NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
+            - Companion modules (Tosya built-in Viola, ${{ inputs.use_rkpvb && 'RKP-Scope (KRINTEGRITY OMK-patched), ' || '' }}KriZygisk, KriSUSFS, KRINTEGRITY, NoMount, fgetpriority) and MidoriSU APK are attached alongside the kernel zip.
