@@ -1,0 +1,82 @@
+name: Cleanup Old Releases
+
+on:
+  schedule:
+    - cron: '30 */12 * * *'
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'Number of most recent releases to keep'
+        required: false
+        type: string
+        default: '5'
+      dry_run:
+        description: 'List releases that would be deleted without deleting them'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: cleanup-releases
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Keep Last 5 Releases
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Remove older releases and tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ inputs.keep || '5' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$KEEP" =~ ^[0-9]+$ ]] || [ "$KEEP" -lt 1 ]; then
+            echo "::error::KEEP must be an integer >= 1 (got '$KEEP')"
+            exit 1
+          fi
+
+          RELEASES_JSON="$(mktemp)"
+          trap 'rm -f "$RELEASES_JSON"' EXIT
+
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            | jq -s 'add // [] | sort_by(.published_at // .created_at // "") | reverse' \
+            > "$RELEASES_JSON"
+
+          TOTAL="$(jq 'length' "$RELEASES_JSON")"
+          echo "[+] Found ${TOTAL} release(s); keeping newest ${KEEP}."
+
+          echo "### Kept releases (top ${KEEP})" >> "$GITHUB_STEP_SUMMARY"
+          jq -r --argjson keep "$KEEP" '.[0:$keep][] | "- `\(.tag_name)` (\(.published_at // .created_at))"' \
+            "$RELEASES_JSON" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$TOTAL" -le "$KEEP" ]; then
+            echo "[+] Nothing to delete."
+            echo -e "\nNo releases deleted." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          DELETED=0
+          echo -e "\n### Removed releases" >> "$GITHUB_STEP_SUMMARY"
+          while IFS=$'\t' read -r rel_id tag pub; do
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "[dry-run] Would delete release id=${rel_id} tag=${tag} (${pub})"
+              echo "- [dry-run] \`${tag}\` (${pub})" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "[-] Deleting release id=${rel_id} tag=${tag} (${pub})..."
+              if [ -n "$tag" ]; then
+                gh release delete "$tag" --yes --cleanup-tag || \
+                  gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}"
+              else
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rel_id}"
+              fi
+              echo "- \`${tag:-id:$rel_id}\` (${pub})" >> "$GITHUB_STEP_SUMMARY"
+              DELETED=$((DELETED + 1))
+            fi
+          done < <(jq -r --argjson keep "$KEEP" '.[$keep:][] | [.id, (.tag_name // ""), (.published_at // .created_at // "")] | @tsv' "$RELEASES_JSON")
+
+          echo "[+] Cleanup complete (deleted=${DELETED}, dry_run=${DRY_RUN})."

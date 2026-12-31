@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RELEASE_TAG="${RELEASE_TAG:-Nightly}"
+RELEASE_TAG="${RELEASE_TAG:-auto-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER:-0}}"
 FORCE_BUILD="${FORCE_BUILD:-false}"
+NOMOUNT_BRANCH="${NOMOUNT_BRANCH:-dev}"
 
 github_commit_info() {
   local repo="$1"
@@ -11,6 +12,19 @@ github_commit_info() {
   gh api \
     "repos/${repo}/commits?sha=${branch}&path=${path}&per_page=1" \
     --jq '.[0] | [.sha, (.commit.message | split("\n")[0])] | @tsv'
+}
+
+github_release_or_commit_info() {
+  local repo="$1"
+  local branch="${2:-main}"
+  local out
+  out="$(gh api "repos/${repo}/releases?per_page=1" \
+    --jq 'if length > 0 then [(.[0].tag_name + "@" + ((.[0].assets | map(.updated_at) | max) // .[0].published_at // .[0].created_at // "")), (.[0].name // .[0].tag_name)] | @tsv else empty end' 2>/dev/null || true)"
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  else
+    github_commit_info "$repo" "$branch"
+  fi
 }
 
 gitlab_commit_info() {
@@ -33,106 +47,106 @@ OLD_JSON="${TMP_DIR}/old_nightly.json"
 cat > "$NOTES_FILE" <<EOF
 ## Automated Build (${RELEASE_TAG})
 
-This build was triggered by upstream changes.
+This build was triggered by upstream changes (SUSFS, kernel, or companion modules).
 
 EOF
 
-if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-  ASSET_URL="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
-    --jq '.assets[] | select(.name=="nightly.json") | .url' || true)"
-  if [ -n "${ASSET_URL:-}" ]; then
-    gh api -H "Accept: application/octet-stream" "$ASSET_URL" > "$OLD_JSON" || rm -f "$OLD_JSON"
-  fi
+# Find the newest release carrying nightly.json (supports both versioned auto-* releases and legacy Nightly).
+ASSET_URL="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" \
+  --jq 'sort_by(.published_at // .created_at // "") | reverse | map(.assets[] | select(.name == "nightly.json") | .url) | .[0] // empty' || true)"
+if [ -n "${ASSET_URL:-}" ]; then
+  gh api -H "Accept: application/octet-stream" "$ASSET_URL" > "$OLD_JSON" || rm -f "$OLD_JSON"
 fi
-
 
 NEW_SOURCE="$(git rev-parse HEAD)"
 SOURCE_MSG="$(git log -1 --pretty=%s)"
 
 IFS=$'\t' read -r NEW_REXXSU REXXSU_MSG < <(github_commit_info "RexxSU/KernelSU" "rebase" "kernel")
 IFS=$'\t' read -r NEW_MIDORI_KSU MIDORI_KSU_MSG < <(github_commit_info "midori01/KernelSU" "xx")
+IFS=$'\t' read -r NEW_MIDORISU_APK MIDORISU_APK_MSG < <(github_release_or_commit_info "midori01/KernelSU" "main")
 IFS=$'\t' read -r NEW_SUSFS SUSFS_MSG < <(gitlab_commit_info "simonpunk/susfs4ksu" "gki-android14-6.1")
-IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "master" "kernel")
-IFS=$'\t' read -r NEW_FGETPRIORITY FGETPRIORITY_MSG < <(github_commit_info "aerath-stuff/fgetpriority" "master" "kernel")
+IFS=$'\t' read -r NEW_NOMOUNT NOMOUNT_MSG < <(github_commit_info "maxsteeel/nomount" "$NOMOUNT_BRANCH")
+IFS=$'\t' read -r NEW_TOSYA TOSYA_MSG < <(github_commit_info "Rouyashiki/Tosya" "main")
+IFS=$'\t' read -r NEW_KRIZYGISK KRIZYGISK_MSG < <(github_release_or_commit_info "krilikd-factory/KriZygisk" "main")
+IFS=$'\t' read -r NEW_KRISUSFS KRISUSFS_MSG < <(github_release_or_commit_info "krilikd-factory/KriSUSFS" "main")
+IFS=$'\t' read -r NEW_KRINTEGRITY KRINTEGRITY_MSG < <(github_release_or_commit_info "krilikd-factory/KRINTEGRITY" "main")
+IFS=$'\t' read -r NEW_RKPSCOPE RKPSCOPE_MSG < <(github_release_or_commit_info "midori01/RkpScope" "main")
 IFS=$'\t' read -r NEW_OTG_SHIM OTG_SHIM_MSG < <(github_commit_info "leegarchat/twrp_device_google_pixels" "R12_16" "include/source/otg_host_shim")
 
 NIGHTLY_JSON="$(jq -cn \
   --arg source "$NEW_SOURCE" \
   --arg rexxsu "$NEW_REXXSU" \
   --arg midori_ksu "$NEW_MIDORI_KSU" \
+  --arg midorisu_apk "$NEW_MIDORISU_APK" \
   --arg susfs "$NEW_SUSFS" \
   --arg nomount "$NEW_NOMOUNT" \
-  --arg fgetpriority "$NEW_FGETPRIORITY" \
+  --arg tosya "$NEW_TOSYA" \
+  --arg krizygisk "$NEW_KRIZYGISK" \
+  --arg krisusfs "$NEW_KRISUSFS" \
+  --arg krintegrity "$NEW_KRINTEGRITY" \
+  --arg rkpscope "$NEW_RKPSCOPE" \
   --arg otg_shim "$NEW_OTG_SHIM" \
-  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, susfs:$susfs, nomount:$nomount, fgetpriority:$fgetpriority, otg_shim:$otg_shim}')"
+  '{source:$source, rexxsu:$rexxsu, midori_ksu:$midori_ksu, midorisu_apk:$midorisu_apk, susfs:$susfs, nomount:$nomount, tosya:$tosya, krizygisk:$krizygisk, krisusfs:$krisusfs, krintegrity:$krintegrity, rkpscope:$rkpscope, otg_shim:$otg_shim}')"
 
 SUSFS_CHANGED="false"
+SHOULD_BUILD="false"
 
 add_note() {
   local title="$1"
-  local sha="$2"
+  local ref="$2"
   local msg="$3"
+  local short_ref="$ref"
+  if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    short_ref="${ref:0:7}"
+  fi
   cat >> "$NOTES_FILE" <<EOF
 ### ${title}
-- \`${sha:0:7}\` — ${msg}
+- \`${short_ref}\` — ${msg}
 
 EOF
 }
 
-SHOULD_BUILD="false"
-add_shared_variants() {
-  SHOULD_BUILD="true"
+check_field() {
+  local key="$1"
+  local title="$2"
+  local new_val="$3"
+  local msg="$4"
+  local is_susfs="${5:-false}"
+  local old_val
+  old_val="$(jq -r --arg k "$key" '.[$k] // ""' "$OLD_JSON")"
+  if [ "$old_val" != "$new_val" ]; then
+    SHOULD_BUILD="true"
+    if [ "$is_susfs" = "true" ]; then
+      SUSFS_CHANGED="true"
+    fi
+    add_note "$title" "$new_val" "$msg"
+  fi
 }
 
 if [ "$FORCE_BUILD" = "true" ] || [ ! -s "$OLD_JSON" ]; then
   echo "[+] First run or force_build=true: scheduling MidoriSU-XX."
-  add_shared_variants
+  SHOULD_BUILD="true"
   if [ ! -s "$OLD_JSON" ]; then
     SUSFS_CHANGED="true"
   fi
   add_note "Kernel Source" "$NEW_SOURCE" "$SOURCE_MSG"
 else
-  OLD_SOURCE="$(jq -r '.source // ""' "$OLD_JSON")"
-  OLD_REXXSU="$(jq -r '.rexxsu // ""' "$OLD_JSON")"
-  OLD_MIDORI_KSU="$(jq -r '.midori_ksu // ""' "$OLD_JSON")"
-  OLD_SUSFS="$(jq -r '.susfs // ""' "$OLD_JSON")"
-  OLD_NOMOUNT="$(jq -r '.nomount // ""' "$OLD_JSON")"
-  OLD_FGETPRIORITY="$(jq -r '.fgetpriority // ""' "$OLD_JSON")"
-  OLD_OTG_SHIM="$(jq -r '.otg_shim // ""' "$OLD_JSON")"
-
-  if [ "$OLD_SOURCE" != "$NEW_SOURCE" ]; then
-    add_shared_variants
-    add_note "Kernel Source" "$NEW_SOURCE" "$SOURCE_MSG"
-  fi
-  if [ "$OLD_SUSFS" != "$NEW_SUSFS" ]; then
-    add_shared_variants
-    SUSFS_CHANGED="true"
-    add_note "SUSFS" "$NEW_SUSFS" "$SUSFS_MSG"
-  fi
-  if [ "$OLD_NOMOUNT" != "$NEW_NOMOUNT" ]; then
-    add_shared_variants
-    add_note "NoMount" "$NEW_NOMOUNT" "$NOMOUNT_MSG"
-  fi
-  if [ "$OLD_FGETPRIORITY" != "$NEW_FGETPRIORITY" ]; then
-    add_shared_variants
-    add_note "fgetpriority" "$NEW_FGETPRIORITY" "$FGETPRIORITY_MSG"
-  fi
-  if [ "$OLD_OTG_SHIM" != "$NEW_OTG_SHIM" ]; then
-    add_shared_variants
-    add_note "otg_host_shim" "$NEW_OTG_SHIM" "$OTG_SHIM_MSG"
-  fi
-  if [ "$OLD_REXXSU" != "$NEW_REXXSU" ]; then
-    SHOULD_BUILD="true"
-    add_note "RexxSU/KernelSU" "$NEW_REXXSU" "$REXXSU_MSG"
-  fi
-  if [ "$OLD_MIDORI_KSU" != "$NEW_MIDORI_KSU" ]; then
-    SHOULD_BUILD="true"
-    add_note "MidoriSU-XX" "$NEW_MIDORI_KSU" "$MIDORI_KSU_MSG"
-  fi
+  check_field "source" "Kernel Source" "$NEW_SOURCE" "$SOURCE_MSG"
+  check_field "susfs" "SUSFS" "$NEW_SUSFS" "$SUSFS_MSG" "true"
+  check_field "rexxsu" "RexxSU/KernelSU" "$NEW_REXXSU" "$REXXSU_MSG"
+  check_field "midori_ksu" "MidoriSU-XX" "$NEW_MIDORI_KSU" "$MIDORI_KSU_MSG"
+  check_field "midorisu_apk" "MidoriSU APK" "$NEW_MIDORISU_APK" "$MIDORISU_APK_MSG"
+  check_field "nomount" "NoMount (${NOMOUNT_BRANCH})" "$NEW_NOMOUNT" "$NOMOUNT_MSG"
+  check_field "tosya" "Tosya" "$NEW_TOSYA" "$TOSYA_MSG"
+  check_field "krizygisk" "KriZygisk" "$NEW_KRIZYGISK" "$KRIZYGISK_MSG"
+  check_field "krisusfs" "KriSUSFS" "$NEW_KRISUSFS" "$KRISUSFS_MSG"
+  check_field "krintegrity" "KRINTEGRITY" "$NEW_KRINTEGRITY" "$KRINTEGRITY_MSG"
+  check_field "rkpscope" "RKP-Scope" "$NEW_RKPSCOPE" "$RKPSCOPE_MSG"
+  check_field "otg_shim" "otg_host_shim" "$NEW_OTG_SHIM" "$OTG_SHIM_MSG"
 fi
 
 if [ "$SHOULD_BUILD" = "true" ]; then
-  echo "[+] Upstream changes detected; scheduling MidoriSU-XX build."
+  echo "[+] Upstream changes detected; scheduling MidoriSU-XX build (susfs_changed=${SUSFS_CHANGED})."
 else
   echo "[+] No upstream changes detected."
 fi

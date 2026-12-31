@@ -1,6 +1,8 @@
 name: Auto Build (Upstream Check)
 
 on:
+  schedule:
+    - cron: '0 */12 * * *'
   workflow_dispatch:
     inputs:
       force_build:
@@ -8,15 +10,40 @@ on:
         required: false
         type: boolean
         default: false
+      runner:
+        description: 'Build Runner (ubuntu-24.04 recommended for unattended runs)'
+        required: false
+        type: choice
+        options:
+          - ubuntu-24.04
+          - self-hosted
+        default: 'ubuntu-24.04'
+      nomount_branch:
+        description: 'NoMount Branch'
+        required: false
+        type: choice
+        options:
+          - dev
+          - master
+        default: 'dev'
+      use_bore:
+        description: 'Enable Hardened BORE CPU scheduler'
+        required: false
+        type: boolean
+        default: true
       release_tag:
-        description: 'Target release tag for nightly.json tracking'
+        description: 'Optional override release tag (default: auto-YYYYMMDD-<run>)'
         required: false
         type: string
-        default: 'Nightly'
+        default: ''
+
+concurrency:
+  group: auto-build
+  cancel-in-progress: false
 
 jobs:
   check:
-    name: Check Upstream Changes
+    name: Check Upstream Changes (SUSFS & Modules)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -32,12 +59,13 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Check Upstream SHAs
+      - name: Check Upstream SHAs & Module Releases
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'Nightly' }}
-          FORCE_BUILD: ${{ inputs.force_build }}
+          RELEASE_TAG: ${{ inputs.release_tag || '' }}
+          FORCE_BUILD: ${{ inputs.force_build || false }}
+          NOMOUNT_BRANCH: ${{ inputs.nomount_branch || 'dev' }}
         run: bash .github/scripts/check_upstream.sh
 
   sync_susfs:
@@ -49,22 +77,39 @@ jobs:
 
   build:
     needs: [check, sync_susfs]
-    if: always() && !cancelled() && needs.check.result == 'success' && (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') && needs.check.outputs.should_build == 'true'
+    if: >-
+      always() && !cancelled() &&
+      needs.check.result == 'success' &&
+      (needs.sync_susfs.result == 'success' || needs.sync_susfs.result == 'skipped') &&
+      needs.check.outputs.should_build == 'true'
+    permissions:
+      contents: write
     uses: ./.github/workflows/build.yml
     with:
+      runner: ${{ inputs.runner || 'ubuntu-24.04' }}
+      hook_mode: 'branch link hijacking'
+      nomount_branch: ${{ inputs.nomount_branch || 'dev' }}
+      ksu_debug: false
       publish_release: false
+      use_susfs: true
+      use_fgetpriority: false
+      use_tosya: true
+      use_rkpvb: true
+      use_bore: ${{ github.event_name == 'schedule' && true || inputs.use_bore }}
+      adios_version: '4.0'
 
   release:
-    name: Publish Nightly Release
+    name: Publish Auto Release
     needs: [check, build]
     if: always() && !cancelled() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Checkout Scripts
+      - name: Checkout Latest Main Scripts
         uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 1
 
       - name: Download Built Zips
@@ -80,10 +125,41 @@ jobs:
           find dist -type f \( -name '*.zip' -o -name '*.apk' \) -exec cp -f {} release_assets/ \;
           ls -lh release_assets/
 
-      - name: Upload Nightly Release & nightly.json
+      - name: Upload Release & nightly.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
           NIGHTLY_JSON: ${{ needs.check.outputs.nightly_json }}
           RELEASE_NOTES: ${{ needs.check.outputs.release_notes }}
         run: bash .github/scripts/release_nightly.sh "$RELEASE_TAG" release_assets "$NIGHTLY_JSON" "$RELEASE_NOTES"
+
+  disable_on_failure:
+    name: Disable Auto-Build Schedule on Failure
+    needs: [check, sync_susfs, build, release]
+    if: >-
+      always() && !cancelled() &&
+      (needs.check.result == 'failure' ||
+       needs.sync_susfs.result == 'failure' ||
+       needs.build.result == 'failure' ||
+       needs.release.result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Disable auto.yml workflow until fixed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "::error::Auto-build failed (check=${{ needs.check.result }}, sync_susfs=${{ needs.sync_susfs.result }}, build=${{ needs.build.result }}, release=${{ needs.release.result }}). Disabling auto.yml schedule until fixed."
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/auto.yml/disable"
+          {
+            echo "### Auto-Build Schedule Disabled"
+            echo "Run #${GITHUB_RUN_NUMBER} failed:"
+            echo "- \`check\`: \`${{ needs.check.result }}\`"
+            echo "- \`sync_susfs\`: \`${{ needs.sync_susfs.result }}\`"
+            echo "- \`build\`: \`${{ needs.build.result }}\`"
+            echo "- \`release\`: \`${{ needs.release.result }}\`"
+            echo ""
+            echo "The \`auto.yml\` schedule has been automatically disabled. Re-enable it in **Actions → Auto Build (Upstream Check) → Enable workflow** after fixing the issue."
+          } >> "$GITHUB_STEP_SUMMARY"
