@@ -12,7 +12,7 @@ DTB_DIR="${KERNEL_DIR}/out/google-devices/zumapro/dts"
 ls "$DTB_DIR"/*.dtb >/dev/null 2>&1 || { echo "::error::DTB files missing in $DTB_DIR!"; exit 1; }
 
 SHORT_SHA="$(git -C "$KERNEL_DIR" rev-parse --short HEAD)"
-ZIP_NAME="Midori-Cashiris-Zumapro-komodo-${VARIANT}-$(date +%Y%m%d)-${SHORT_SHA}.zip"
+ZIP_NAME="Midori-Cashiris-Zumapro-AK3-$(date +%Y%m%d)-${SHORT_SHA}.zip"
 
 rm -rf anykernel
 bash "${KERNEL_DIR}/.github/scripts/git_clone_retry.sh" anykernel --depth=1 --branch sultan-17-zumapro https://github.com/Ante0/AnyKernel3.git
