@@ -234,8 +234,11 @@ KRI_ACTION_FIRSTCLEAR_NEW = '  if _feature_should_run "firstboot_gms_clear" 0; t
 KRI_CONST_FIRSTCLEAR_OLD = "toggle_firstboot_gms_clear:1"
 KRI_CONST_FIRSTCLEAR_NEW = "toggle_firstboot_gms_clear:0"
 
-KRI_CONST_REATTEST_ANCHOR = "toggle_firstboot_gms_clear:0"
-KRI_CONST_REATTEST_NEW = "toggle_firstboot_gms_clear:0\ntoggle_action_play_reattest:0"
+KRI_CONST_REATTEST_ANCHOR = "toggle_action_gms_force_stop:1 toggle_action_gms_clear_data:0"
+KRI_CONST_REATTEST_NEW = (
+    "toggle_action_gms_force_stop:1 toggle_action_gms_clear_data:0\n"
+    "toggle_action_play_reattest:0"
+)
 
 KRI_PLAYREPORT_PATH = "features/play_report.sh"
 KRI_PLAYREPORT_OLD = "_reattest=$(cfg_get toggle_action_play_reattest 1)"
@@ -443,7 +446,6 @@ def patch_krintegrity(zip_path: Path) -> None:
         "action.sh",
         "krintegrity_backends/omk/daemon",
         "lib/constants.sh",
-        KRI_GMS_FIRSTCLEAR_PATH,
         KRI_PLAYREPORT_PATH,
     ]
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -451,7 +453,9 @@ def patch_krintegrity(zip_path: Path) -> None:
         missing = [t for t in targets if t not in names]
         if missing:
             raise RuntimeError(f"{zip_path.name}: missing expected entries: {', '.join(missing)}")
-        raw = {t: zf.read(t).decode("utf-8").replace("\r\n", "\n") for t in targets}
+        has_gms_firstclear = KRI_GMS_FIRSTCLEAR_PATH in names
+        read_targets = [*targets, KRI_GMS_FIRSTCLEAR_PATH] if has_gms_firstclear else list(targets)
+        raw = {t: zf.read(t).decode("utf-8").replace("\r\n", "\n") for t in read_targets}
         existing_spoof = (
             zf.read(KRI_SPOOF_SCRIPT_PATH).decode("utf-8").replace("\r\n", "\n")
             if KRI_SPOOF_SCRIPT_PATH in names
@@ -492,12 +496,16 @@ def patch_krintegrity(zip_path: Path) -> None:
         f"{zip_path.name}:action.sh spoof_tmp_inode hook",
         guard="spoof_tmp_inode.sh",
     )
-    act, c2b = require_replace_once(
-        act,
-        KRI_ACTION_FIRSTCLEAR_OLD,
-        KRI_ACTION_FIRSTCLEAR_NEW,
-        f"{zip_path.name}:action.sh disable firstboot_gms_clear default",
-    )
+    c2b = False
+    if KRI_ACTION_FIRSTCLEAR_OLD in act or KRI_ACTION_FIRSTCLEAR_NEW in act:
+        act, c2b = require_replace_once(
+            act,
+            KRI_ACTION_FIRSTCLEAR_OLD,
+            KRI_ACTION_FIRSTCLEAR_NEW,
+            f"{zip_path.name}:action.sh disable firstboot_gms_clear default",
+        )
+    else:
+        print(f"[=] {zip_path.name}:action.sh: firstboot_gms_clear already removed upstream")
     if c2 or c2b:
         replacements["action.sh"] = act.encode("utf-8")
         changed_any = True
@@ -515,14 +523,18 @@ def patch_krintegrity(zip_path: Path) -> None:
         replacements["krintegrity_backends/omk/daemon"] = daemon.encode("utf-8")
         changed_any = True
 
-    # 5. lib/constants.sh (default toggle_firstboot_gms_clear & toggle_action_play_reattest off)
+    # 5. lib/constants.sh (default toggle_firstboot_gms_clear [if present] & toggle_action_play_reattest off)
     consts = raw["lib/constants.sh"]
-    consts, c4 = require_replace_once(
-        consts,
-        KRI_CONST_FIRSTCLEAR_OLD,
-        KRI_CONST_FIRSTCLEAR_NEW,
-        f"{zip_path.name}:lib/constants.sh disable toggle_firstboot_gms_clear default",
-    )
+    c4 = False
+    if KRI_CONST_FIRSTCLEAR_OLD in consts or KRI_CONST_FIRSTCLEAR_NEW in consts:
+        consts, c4 = require_replace_once(
+            consts,
+            KRI_CONST_FIRSTCLEAR_OLD,
+            KRI_CONST_FIRSTCLEAR_NEW,
+            f"{zip_path.name}:lib/constants.sh disable toggle_firstboot_gms_clear default",
+        )
+    else:
+        print(f"[=] {zip_path.name}:lib/constants.sh: toggle_firstboot_gms_clear already removed upstream")
     consts, c4b = require_replace_once(
         consts,
         KRI_CONST_REATTEST_ANCHOR,
@@ -534,13 +546,16 @@ def patch_krintegrity(zip_path: Path) -> None:
         replacements["lib/constants.sh"] = consts.encode("utf-8")
         changed_any = True
 
-    # 6. features/gms_firstclear.sh (neutralize first-time pm clear com.google.android.gms)
-    if raw[KRI_GMS_FIRSTCLEAR_PATH] == KRI_GMS_FIRSTCLEAR_NOOP:
-        print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already disabled")
+    # 6. features/gms_firstclear.sh (neutralize first-time pm clear com.google.android.gms when present)
+    if has_gms_firstclear:
+        if raw[KRI_GMS_FIRSTCLEAR_PATH] == KRI_GMS_FIRSTCLEAR_NOOP:
+            print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already disabled")
+        else:
+            replacements[KRI_GMS_FIRSTCLEAR_PATH] = KRI_GMS_FIRSTCLEAR_NOOP.encode("utf-8")
+            print(f"[+] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: neutralized")
+            changed_any = True
     else:
-        replacements[KRI_GMS_FIRSTCLEAR_PATH] = KRI_GMS_FIRSTCLEAR_NOOP.encode("utf-8")
-        print(f"[+] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: neutralized")
-        changed_any = True
+        print(f"[=] {zip_path.name}:{KRI_GMS_FIRSTCLEAR_PATH}: already removed upstream")
 
     # 7. features/play_report.sh (report-only by default; no Play Store pm clear / GMS cache wipe)
     pr = raw[KRI_PLAYREPORT_PATH]
@@ -555,7 +570,7 @@ def patch_krintegrity(zip_path: Path) -> None:
         changed_any = True
 
     if changed_any:
-        rewrite_zip_atomic(zip_path, replacements, additions, [*targets, KRI_SPOOF_SCRIPT_PATH])
+        rewrite_zip_atomic(zip_path, replacements, additions, [*read_targets, KRI_SPOOF_SCRIPT_PATH])
         print(f"[+] Updated {zip_path.name}")
     else:
         print(f"[=] {zip_path.name}: already fully patched")
