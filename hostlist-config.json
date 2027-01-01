@@ -1,0 +1,80 @@
+{
+  "name": "Custom AdGuard Home DNS Blocklist",
+  "description": "Compiled, deduplicated, and compressed DNS blocklist for AdGuard Home (browser-only cosmetic filters and redundant subsets excluded).",
+  "homepage": "https://github.com/AdguardTeam/HostlistCompiler",
+  "license": "MIT",
+  "sources": [
+    {
+      "name": "AdGuard DNS filter",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "AdAway Default Blocklist",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Peter Lowe's Blocklist",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_3.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "OISD Blocklist Big",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_27.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "HaGeZi's Normal Blocklist",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_34.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "1Hosts (Lite)",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_24.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Dandelion Sprout's Anti Push Notifications",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_39.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Dandelion Sprout's Game Console Adblock List",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_6.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Perflyst and Dandelion Sprout's Smart-TV Blocklist",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_7.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "NoCoin Filter List",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_8.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Scam Blocklist by DurableNapkin",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_10.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "Dandelion Sprout's Anti-Malware List",
+      "source": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_12.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "PUP Domains Blocklist",
+      "source": "https://malware-filter.gitlab.io/pup-filter/pup-filter.txt",
+      "type": "hosts"
+    }
+  ],
+  "transformations": [
+    "RemoveComments",
+    "Compress",
+    "RemoveModifiers",
+    "Validate",
+    "Deduplicate"
+  ]
+}

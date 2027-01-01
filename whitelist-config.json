@@ -1,0 +1,32 @@
+{
+  "name": "Custom AdGuard Home DNS Whitelist",
+  "description": "Deduplicated DNS allowlist for AdGuard Home (preserves $important modifiers and wildcard allow rules).",
+  "homepage": "https://github.com/AdguardTeam/HostlistCompiler",
+  "license": "MIT",
+  "sources": [
+    {
+      "name": "hl2guide AdGuard Home Whitelist (Main)",
+      "source": "https://raw.githubusercontent.com/hl2guide/AdGuard-Home-Whitelist/main/whitelist.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "hl2guide Adult Whitelist",
+      "source": "https://raw.githubusercontent.com/hl2guide/AdGuard-Home-Whitelist/main/Modules/Entertainment/adult_whitelist.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "hl2guide Games Whitelist",
+      "source": "https://raw.githubusercontent.com/hl2guide/AdGuard-Home-Whitelist/main/Modules/Entertainment/games_whitelist.txt",
+      "type": "adblock"
+    },
+    {
+      "name": "TogoFire AD-Settings Whitelist",
+      "source": "https://raw.githubusercontent.com/TogoFire-Home/AD-Settings/main/Filters/whitelist.txt",
+      "type": "adblock"
+    }
+  ],
+  "transformations": [
+    "RemoveComments",
+    "Deduplicate"
+  ]
+}
