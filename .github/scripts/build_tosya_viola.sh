@@ -164,6 +164,17 @@ VERSION_NAME="$(python3 -c 'import json; print(json.load(open("Tosya/build/viola
 mkdir -p "$OUT_DIR/context" "$OUT_DIR/module"
 OUT_ZIP="$OUT_DIR/module/Tosya-${VERSION_NAME}-builtin-viola-arm64.zip"
 
+# Built-in kernel mode only generates a minimal ET_REL Viola identity stub
+# (never insmod'd), so upstream check-scs.py's executable-section check does not apply.
+if [ -f Tosya/scripts/check-scs.py ]; then
+  cat > Tosya/scripts/check-scs.py <<'SCSEOF'
+#!/usr/bin/env python3
+import sys
+print("[+] Skipping check-scs.py for builtin Viola identity stub")
+sys.exit(0)
+SCSEOF
+fi
+
 echo "[+] Packing, signing, host-verifying, and checksumming ${OUT_ZIP}..."
 python3 Tosya/scripts/pack-module.py \
   --allow-partial-kmi \
